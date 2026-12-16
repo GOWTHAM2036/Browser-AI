@@ -126,8 +126,57 @@ button:focus-visible, [role=separator]:focus-visible {
   border: 1px solid #43375c;
   box-shadow: 0 0 64px #8757ff29;
 }
-.aria-welcome { animation: appear 200ms ease-out; }
-@keyframes appear {
-  from { opacity: 0; transform: translateY(5px); }
-  to { opacity: 1; transform: translateY(0); }
+
+/* Keep button geometry, focus rings and native webview bounds stationary. */
+.magnetic-content {
+  display: flex;
+  align-items: center;
+  justify-content: inherit;
+  gap: inherit;
+  flex: 1 1 auto;
+  min-width: 0;
+  pointer-events: none;
+}
+.magnetic-content:empty {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: inherit;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-magnetic] {
+    transition: color 150ms, background-color 150ms, border-color 150ms,
+      opacity 150ms, box-shadow 180ms;
+  }
+  .magnetic-content {
+    transition: translate 310ms cubic-bezier(.2, 1.45, .35, 1), scale 140ms ease-out;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    [data-magnetic]:enabled:hover > .magnetic-content {
+      translate: var(--pull-x, 0px) var(--pull-y, 0px);
+      transition-duration: 95ms, 140ms;
+    }
+  }
+  [data-magnetic]:enabled:active > .magnetic-content { scale: .96; }
+
+  .settings-dialog[open] { animation: fade-in 160ms ease-out; }
+  .settings-dialog section { animation: enter-panel 230ms cubic-bezier(.2,.7,.2,1); }
+  .settings-dialog :is(input, select) { transition: border-color 160ms, box-shadow 160ms; }
+  .assistant-frame { animation: enter-panel 240ms cubic-bezier(.2,.7,.2,1); }
+  .assistant-frame.border-r { --enter-x: -14px; }
+  .aria-welcome, .chat-message, .motion-pop, [role="listbox"], [role="alertdialog"] {
+    animation: rise-in 190ms ease-out;
+  }
+  [role="tab"] { animation: fade-in 160ms ease-out; }
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+  }
+  @keyframes enter-panel {
+    from { opacity: 0; translate: var(--enter-x, 14px) 0; }
+  }
+  @keyframes rise-in {
+    from { opacity: 0; translate: 0 6px; }
+  }
 }

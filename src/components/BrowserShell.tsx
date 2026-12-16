@@ -1,4 +1,5 @@
-import { syncTabLayout } from '../services/tabLayout';
+import { MagneticButton } from './MagneticButton';
+import { setTabMediaActive, syncTabLayout } from '../services/tabLayout';
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { useBrowserStore } from '../store/browserStore';
 import { AriaMark } from './AriaMark';
@@ -143,6 +144,10 @@ export const BrowserShell: React.FC = () => {
           }
           
           if (data.type === 'page_load') {
+            // Navigation replaces the document and its background playback guard.
+            if (tabId !== useBrowserStore.getState().activeTabId) {
+              void setTabMediaActive(webview_label, false);
+            }
             await updateTab(tabId, {
               url: data.url,
               title: data.title || 'Untitled',
@@ -206,49 +211,49 @@ export const BrowserShell: React.FC = () => {
 
         {/* Windows Custom Window Controls */}
         <div className="flex items-center h-full select-none">
-          <button
+          <MagneticButton
             onClick={handleMinimize}
             className="flex items-center justify-center w-11 h-full hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
             title="Minimize"
           >
             <Minus size={13} />
-          </button>
-          <button
+          </MagneticButton>
+          <MagneticButton
             onClick={handleMaximize}
             className="flex items-center justify-center w-11 h-full hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
             title="Maximize"
           >
             <Square size={10} />
-          </button>
-          <button
+          </MagneticButton>
+          <MagneticButton
             onClick={handleClose}
             className="flex items-center justify-center w-11 h-full hover:bg-red-600 text-slate-400 hover:text-white transition-colors cursor-pointer"
             title="Close"
           >
             <X size={13} />
-          </button>
+          </MagneticButton>
         </div>
       </div>
 
       {/* Navigation Toolbar */}
       <div className="aria-toolbar flex items-center px-3 h-12 shrink-0 border-b border-[#292a33] gap-1 select-none">
-        <button
+        <MagneticButton
           onClick={goBackActiveTab}
           disabled={!activeTab?.canGoBack || isAgentRunning}
           className="icon-button"
           title={isAgentRunning ? "Navigation locked while agent is running. Pause agent to navigate." : "Back"}
         >
           <ArrowLeft size={17} />
-        </button>
-        <button
+        </MagneticButton>
+        <MagneticButton
           onClick={goForwardActiveTab}
           disabled={!activeTab?.canGoForward || isAgentRunning}
           className="icon-button"
           title={isAgentRunning ? "Navigation locked while agent is running. Pause agent to navigate." : "Forward"}
         >
           <ArrowRight size={17} />
-        </button>
-        <button
+        </MagneticButton>
+        <MagneticButton
           onClick={reloadActiveTab}
           disabled={isAgentRunning}
           className={`icon-button ${
@@ -257,15 +262,15 @@ export const BrowserShell: React.FC = () => {
           title={isAgentRunning ? "Navigation locked while agent is running. Pause agent to reload." : "Reload"}
         >
           <RotateCw size={17} />
-        </button>
-        <button
+        </MagneticButton>
+        <MagneticButton
           onClick={() => navigateActiveTab(settings.homepage)}
           disabled={isAgentRunning}
           className="icon-button"
           title={isAgentRunning ? "Navigation locked while agent is running. Pause agent to navigate." : "Home"}
         >
           <Home size={17} />
-        </button>
+        </MagneticButton>
 
         {/* Omnibox URL input */}
         <Omnibox disabled={isAgentRunning} />
@@ -299,59 +304,59 @@ export const BrowserShell: React.FC = () => {
             <div className="flex items-center gap-1 pl-1">
               {executionState === 'running' && (
                 <>
-                  <button
+                  <MagneticButton
                     onClick={pause}
                     className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 transition-all cursor-pointer"
                     title="Pause Agent Execution"
                   >
                     <Pause size={11} fill="currentColor" />
-                  </button>
-                  <button
+                  </MagneticButton>
+                  <MagneticButton
                     onClick={stop}
                     className="p-1 rounded-lg bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
                     title="Stop Agent Execution"
                   >
                     <StopCircle size={11} fill="currentColor" />
-                  </button>
+                  </MagneticButton>
                 </>
               )}
 
               {executionState === 'pausing' && (
                 <>
-                  <button
+                  <MagneticButton
                     disabled
                     className="p-1 rounded-lg bg-slate-800/60 text-amber-400/50 border border-slate-700/50 cursor-not-allowed"
                     title="Pausing at safe boundary..."
                   >
                     <RefreshCw size={11} className="animate-spin text-amber-400" />
-                  </button>
-                  <button
+                  </MagneticButton>
+                  <MagneticButton
                     onClick={stop}
                     className="p-1 rounded-lg bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
                     title="Stop Agent Execution"
                   >
                     <StopCircle size={11} fill="currentColor" />
-                  </button>
+                  </MagneticButton>
                 </>
               )}
 
               {executionState === 'paused' && (
                 <>
-                  <button
+                  <MagneticButton
                     onClick={resume}
                     className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
                     title="Resume Agent Execution"
                   >
                     <Play size={10} fill="currentColor" />
                     <span>Resume</span>
-                  </button>
-                  <button
+                  </MagneticButton>
+                  <MagneticButton
                     onClick={stop}
                     className="p-1 rounded-lg bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
                     title="Stop Agent Execution"
                   >
                     <StopCircle size={11} fill="currentColor" />
-                  </button>
+                  </MagneticButton>
                 </>
               )}
 
@@ -367,7 +372,7 @@ export const BrowserShell: React.FC = () => {
 
         {/* Toolbar Action Buttons */}
         <div className="flex items-center gap-1">
-          <button
+          <MagneticButton
             onClick={() => setReaderModeActive(!readerModeActive)}
             className={`icon-button ${
               readerModeActive ? 'text-violet-300 bg-slate-800' : 'text-slate-400 hover:text-slate-200'
@@ -375,8 +380,8 @@ export const BrowserShell: React.FC = () => {
             title="Reader Mode"
           >
             <BookOpen size={17} />
-          </button>
-          <button
+          </MagneticButton>
+          <MagneticButton
             onClick={() => setSidebarOpen(!sidebarOpen)}
             aria-pressed={sidebarOpen}
             aria-label="Ask Aria"
@@ -385,8 +390,8 @@ export const BrowserShell: React.FC = () => {
           >
             <Sparkles size={16} />
             <span className="max-sm:hidden">Ask Aria</span>
-          </button>
-          <button
+          </MagneticButton>
+          <MagneticButton
             onClick={() => {
               setSettingsOpen(!settingsOpen);
             }}
@@ -396,7 +401,7 @@ export const BrowserShell: React.FC = () => {
             title="Settings"
           >
             <SettingsIcon size={17} />
-          </button>
+          </MagneticButton>
         </div>
       </div>
 

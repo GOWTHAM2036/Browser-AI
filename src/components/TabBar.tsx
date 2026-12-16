@@ -1,3 +1,4 @@
+import { MagneticButton } from './MagneticButton';
 import React, { useState, useEffect } from 'react';
 import { useBrowserStore } from '../store/browserStore';
 import { useAgentExecutionStore } from '../store/agentExecutionStore';
@@ -191,7 +192,7 @@ export const TabBar: React.FC = () => {
 
               {/* Tab Actions: Pin & Close */}
               <div className="flex items-center gap-0.5 shrink-0">
-                <button
+                <MagneticButton
                   type="button"
                   onClick={(e) => handlePinToggle(e, tab.id, tab.pinned)}
                   aria-label={tab.pinned ? `Unpin ${displayTitle}` : `Pin ${displayTitle}`}
@@ -203,10 +204,10 @@ export const TabBar: React.FC = () => {
                   }`}
                 >
                   <Pin size={10} className={tab.pinned ? 'fill-violet-400' : ''} />
-                </button>
+                </MagneticButton>
 
                 {!tab.pinned && (
-                  <button
+                  <MagneticButton
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -227,7 +228,7 @@ export const TabBar: React.FC = () => {
                     }`}
                   >
                     <X size={11} />
-                  </button>
+                  </MagneticButton>
                 )}
               </div>
             </div>
@@ -235,7 +236,7 @@ export const TabBar: React.FC = () => {
         })}
 
         {/* Adjacent New Tab Button */}
-        <button
+        <MagneticButton
           type="button"
           onClick={() => addTab()}
           aria-label="Open new tab"
@@ -243,7 +244,7 @@ export const TabBar: React.FC = () => {
           className="w-7 h-7 flex items-center justify-center rounded-lg bg-[#14151b]/80 hover:bg-[#14151b] text-zinc-400 hover:text-violet-400 border border-transparent hover:border-[#292a33] transition-all cursor-pointer shrink-0 ml-0.5"
         >
           <Plus size={14} />
-        </button>
+        </MagneticButton>
       </div>
     </div>
   );

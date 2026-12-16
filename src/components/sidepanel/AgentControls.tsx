@@ -1,3 +1,4 @@
+import { MagneticButton } from '../MagneticButton';
 import React from 'react';
 import { Play, StopCircle, Pause, RefreshCw } from 'lucide-react';
 import { AgentExecutionState } from '../../types';
@@ -89,64 +90,64 @@ export const AgentControls: React.FC<AgentControlsProps> = ({
           {/* Running State: Show Pause and Stop */}
           {effectiveState === 'running' && (
             <>
-              <button
+              <MagneticButton
                 onClick={onPause}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 transition-all cursor-pointer"
                 title="Pause Agent"
               >
                 <Pause size={12} fill="currentColor" />
-              </button>
-              <button
+              </MagneticButton>
+              <MagneticButton
                 onClick={onStop}
                 className="flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all shadow-lg shadow-red-900/20 cursor-pointer"
                 title="Stop Agent"
               >
                 <StopCircle size={10} fill="currentColor" />
                 Stop
-              </button>
+              </MagneticButton>
             </>
           )}
 
           {/* Pausing State: Pause button disabled with spinner, Stop enabled */}
           {effectiveState === 'pausing' && (
             <>
-              <button
+              <MagneticButton
                 disabled
                 className="p-1.5 rounded-lg bg-slate-800/60 text-amber-500/50 border border-slate-700/50 cursor-not-allowed"
                 title="Pausing at safe boundary..."
               >
                 <RefreshCw size={12} className="animate-spin text-amber-400" />
-              </button>
-              <button
+              </MagneticButton>
+              <MagneticButton
                 onClick={onStop}
                 className="flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all shadow-lg shadow-red-900/20 cursor-pointer"
                 title="Stop Agent"
               >
                 <StopCircle size={10} fill="currentColor" />
                 Stop
-              </button>
+              </MagneticButton>
             </>
           )}
 
           {/* Paused State: Show Resume and Stop */}
           {effectiveState === 'paused' && (
             <>
-              <button
+              <MagneticButton
                 onClick={onResume || onPause}
                 className="flex items-center gap-1 bg-amber-600 hover:bg-amber-500 text-white px-2.5 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all shadow-lg shadow-amber-900/20 cursor-pointer"
                 title="Resume Agent"
               >
                 <Play size={10} fill="currentColor" />
                 Resume
-              </button>
-              <button
+              </MagneticButton>
+              <MagneticButton
                 onClick={onStop}
                 className="flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all shadow-lg shadow-red-900/20 cursor-pointer"
                 title="Stop Agent"
               >
                 <StopCircle size={10} fill="currentColor" />
                 Stop
-              </button>
+              </MagneticButton>
             </>
           )}
 
@@ -160,13 +161,13 @@ export const AgentControls: React.FC<AgentControlsProps> = ({
 
           {/* Idle / Completed / Error: Show Begin Mission if onStart provided */}
           {!isActive && onStart && (
-            <button
+            <MagneticButton
               onClick={onStart}
               className="flex items-center gap-1.5 bg-purple-600 hover:bg-purple-500 text-white px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all shadow-lg shadow-purple-900/20 cursor-pointer"
             >
               <Play size={10} fill="currentColor" />
               Begin Mission
-            </button>
+            </MagneticButton>
           )}
         </div>
       </div>

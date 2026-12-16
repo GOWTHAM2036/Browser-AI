@@ -1,3 +1,4 @@
+import { MagneticButton } from '../MagneticButton';
 import React, { useState } from 'react';
 import {
   ArrowUp,
@@ -193,7 +194,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
             <p className="mt-1 mb-6 text-[13px] text-zinc-400">Ask about this page or start a task.</p>
             <div className="flex flex-col gap-2 w-full max-w-[340px]">
               {suggestions.map(({ icon: Icon, label, prompt }) => (
-                <button
+                <MagneticButton
                   key={label}
                   className="group flex items-center gap-3 text-[13px] font-medium px-4 py-3 text-zinc-200 rounded-xl bg-[#1b1c24] border border-[#2b2c36] hover:border-violet-400/50 hover:bg-[#22212f] transition-colors cursor-pointer"
                   disabled={busy}
@@ -205,7 +206,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                   <Icon size={16} className="text-violet-300" />
                   {label}
                   <ArrowUpRight size={15} className="ml-auto text-zinc-500 group-hover:text-violet-300" />
-                </button>
+                </MagneticButton>
               ))}
             </div>
           </div>
@@ -216,7 +217,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
 
             if (isUser) {
               return (
-                <div key={msg.id} className="flex flex-col items-end">
+                <div key={msg.id} className="chat-message flex flex-col items-end">
                   <div className="max-w-[88%] rounded-2xl rounded-br-sm px-3.5 py-2.5 text-sm bg-violet-500/15 border border-violet-400/30 text-zinc-100 shadow-sm leading-relaxed break-words">
                     {msg.content}
                   </div>
@@ -240,7 +241,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
               const hasTechnicalDetails = (logs && logs.length > 0) || (timeline && timeline.length > 0);
 
               return (
-                <div key={msg.id} className="flex flex-col items-start w-full">
+                <div key={msg.id} className="chat-message flex flex-col items-start w-full">
                   <div className="w-full rounded-2xl rounded-bl-sm p-3.5 bg-[#14151b] border border-[#292a33] shadow-lg space-y-3">
                     {/* Header Badge & Action Controls */}
                     <div className="flex items-center justify-between gap-2 border-b border-[#292a33] pb-2.5">
@@ -268,51 +269,51 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                           {/* Running: Show Pause and Stop */}
                           {effectiveState === 'running' && (
                             <>
-                              <button
+                              <MagneticButton
                                 onClick={() => pause()}
                                 className="p-1.5 rounded-lg bg-[#0d0e12] hover:bg-[#1c1d26] text-amber-400 border border-[#292a33] transition-colors cursor-pointer"
                                 title="Pause Task"
                                 aria-label="Pause Task"
                               >
                                 <Pause size={11} fill="currentColor" aria-hidden="true" />
-                              </button>
-                              <button
+                              </MagneticButton>
+                              <MagneticButton
                                 onClick={() => stop()}
                                 className="p-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/30 transition-colors cursor-pointer"
                                 title="Stop Task"
                                 aria-label="Stop Task"
                               >
                                 <StopCircle size={11} fill="currentColor" aria-hidden="true" />
-                              </button>
+                              </MagneticButton>
                             </>
                           )}
 
                           {/* Pausing: Disabled Pause with spinner, Stop enabled */}
                           {effectiveState === 'pausing' && (
                             <>
-                              <button
+                              <MagneticButton
                                 disabled
                                 className="p-1.5 rounded-lg bg-[#0d0e12] text-amber-400/60 border border-[#292a33] cursor-not-allowed"
                                 title="Pausing at safe point..."
                                 aria-label="Pausing at safe point"
                               >
                                 <RefreshCw size={11} className="animate-spin text-amber-400" aria-hidden="true" />
-                              </button>
-                              <button
+                              </MagneticButton>
+                              <MagneticButton
                                 onClick={() => stop()}
                                 className="p-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/30 transition-colors cursor-pointer"
                                 title="Stop Task"
                                 aria-label="Stop Task"
                               >
                                 <StopCircle size={11} fill="currentColor" aria-hidden="true" />
-                              </button>
+                              </MagneticButton>
                             </>
                           )}
 
                           {/* Paused: Show Resume and Stop */}
                           {effectiveState === 'paused' && (
                             <>
-                              <button
+                              <MagneticButton
                                 onClick={() => resume()}
                                 className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold transition-colors cursor-pointer"
                                 title="Resume Task"
@@ -320,15 +321,15 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                               >
                                 <Play size={10} fill="currentColor" aria-hidden="true" />
                                 <span>Resume</span>
-                              </button>
-                              <button
+                              </MagneticButton>
+                              <MagneticButton
                                 onClick={() => stop()}
                                 className="p-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/30 transition-colors cursor-pointer"
                                 title="Stop Task"
                                 aria-label="Stop Task"
                               >
                                 <StopCircle size={11} fill="currentColor" aria-hidden="true" />
-                              </button>
+                              </MagneticButton>
                             </>
                           )}
 
@@ -372,18 +373,18 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                           {confirmationMessage}
                         </p>
                         <div className="flex items-center gap-2 pt-1">
-                          <button
+                          <MagneticButton
                             onClick={() => respondConfirmation(true)}
                             className="flex-1 bg-amber-600 hover:bg-amber-500 text-white font-semibold py-1.5 rounded-lg text-[10px] uppercase tracking-wider transition-colors cursor-pointer"
                           >
                             Proceed
-                          </button>
-                          <button
+                          </MagneticButton>
+                          <MagneticButton
                             onClick={() => respondConfirmation(false)}
                             className="flex-1 bg-[#0d0e12] hover:bg-[#1c1d26] text-zinc-200 font-semibold py-1.5 rounded-lg text-[10px] uppercase tracking-wider transition-colors cursor-pointer border border-[#292a33]"
                           >
                             Cancel Action
-                          </button>
+                          </MagneticButton>
                         </div>
                       </div>
                     )}
@@ -482,7 +483,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                     {/* Collapsible Technical Details */}
                     {hasTechnicalDetails && (
                       <div className="border-t border-[#292a33] pt-2">
-                        <button
+                        <MagneticButton
                           type="button"
                           onClick={() => toggleLogs(msg.id)}
                           aria-expanded={showLogs}
@@ -496,11 +497,11 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                               : `Technical details${logs && logs.length > 0 ? ` (${logs.length})` : ''}`}
                           </span>
                           {showLogs ? <ChevronUp size={11} aria-hidden="true" /> : <ChevronDown size={11} aria-hidden="true" />}
-                        </button>
+                        </MagneticButton>
                         {showLogs && (
                           <div
                             id={`tech-details-${msg.id}`}
-                            className="mt-2 p-2.5 bg-[#0d0e12] rounded-xl text-[10px] font-mono text-zinc-400 max-h-40 overflow-y-auto space-y-1.5 border border-[#292a33]"
+                            className="motion-pop mt-2 p-2.5 bg-[#0d0e12] rounded-xl text-[10px] font-mono text-zinc-400 max-h-40 overflow-y-auto space-y-1.5 border border-[#292a33]"
                           >
                             {timeline && timeline.length > 0 && (
                               <div className="space-y-1 pb-1.5 border-b border-[#292a33]">
@@ -537,7 +538,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
 
             // Standard Markdown / Intelligence Assistant Response
             return (
-              <div key={msg.id} className="flex flex-col items-start max-w-[95%]">
+              <div key={msg.id} className="chat-message flex flex-col items-start max-w-[95%]">
                 <div className="rounded-2xl rounded-bl-sm px-3.5 py-2.5 bg-[#14151b] text-zinc-200 border border-[#292a33] shadow-sm leading-relaxed">
                   <SafeMarkdown content={msg.content || '...'} />
                 </div>
@@ -545,7 +546,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                   <span className="text-[9px] text-zinc-500 font-mono uppercase tracking-tight">
                     {msg.model || 'Aria AI'}
                   </span>
-                  <button
+                  <MagneticButton
                     type="button"
                     onClick={() => onCopyMessage(msg.content, msg.id)}
                     aria-label={copiedId === msg.id ? 'Copied message' : 'Copy message'}
@@ -557,7 +558,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                     ) : (
                       <Copy size={11} aria-hidden="true" />
                     )}
-                  </button>
+                  </MagneticButton>
                 </div>
               </div>
             );
@@ -583,28 +584,28 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
           rows={2}
         />
         <div className="flex items-center gap-1">
-          <button
+          <MagneticButton
             className="flex items-center gap-2 min-w-0 text-xs text-zinc-400 hover:text-violet-200 px-2 cursor-pointer"
             onClick={() => window.dispatchEvent(new CustomEvent('aria-open-settings'))}
             title="Configure AI model"
           >
             <SlidersHorizontal size={14} className="shrink-0" />
             <span className="truncate">{providerName}</span>
-          </button>
+          </MagneticButton>
           <div className="flex-1" />
           {messages.length > 0 && (
-            <button title="Clear chat" disabled={busy} className="icon-button" onClick={onClearHistory}>
+            <MagneticButton title="Clear chat" disabled={busy} className="icon-button" onClick={onClearHistory}>
               <Trash2 size={15} />
-            </button>
+            </MagneticButton>
           )}
-          <button
+          <MagneticButton
             onClick={() => onSendMessage()}
             disabled={!inputValue.trim() || busy}
             aria-label="Send message"
             className="rounded-full p-2 bg-violet-500 hover:bg-violet-400 disabled:bg-[#383846] text-white disabled:text-zinc-400 cursor-pointer disabled:cursor-default"
           >
             {busy ? <RefreshCw size={17} className="animate-spin" /> : <ArrowUp size={17} />}
-          </button>
+          </MagneticButton>
         </div>
       </div>
     </div>

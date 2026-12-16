@@ -1,3 +1,4 @@
+import { MagneticButton } from '../MagneticButton';
 import React from 'react';
 import { Bug, Sparkles } from 'lucide-react';
 import { useAgentCursorStore } from '../../store/agentCursorStore';
@@ -36,7 +37,7 @@ export const AgentDebug: React.FC<AgentDebugProps> = ({
           <span className="text-xs font-bold text-slate-200 uppercase tracking-wider">Agent Debugger</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <button
+          <MagneticButton
             onClick={() => setDebugMode(!debugMode)}
             className={`text-[9px] font-bold py-0.5 px-2 rounded cursor-pointer transition-all border flex items-center gap-1 ${
               debugMode
@@ -47,13 +48,13 @@ export const AgentDebug: React.FC<AgentDebugProps> = ({
           >
             <Sparkles size={10} />
             <span>Cursor HUD: {debugMode ? 'ON' : 'OFF'}</span>
-          </button>
-          <button
+          </MagneticButton>
+          <MagneticButton
             onClick={onClear}
             className="text-[9px] text-slate-500 hover:text-slate-300 transition-all border border-slate-800 bg-[#0f172a] py-0.5 px-2 rounded cursor-pointer"
           >
             Clear Debug
-          </button>
+          </MagneticButton>
         </div>
       </div>
 

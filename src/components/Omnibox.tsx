@@ -1,3 +1,4 @@
+import { MagneticButton } from './MagneticButton';
 import React, { useState, useEffect, useRef } from 'react';
 import { useBrowserStore } from '../store/browserStore';
 import { Search, Sparkles, History, Bookmark, ArrowRight, X, Lock } from 'lucide-react';
@@ -199,7 +200,7 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
 
         {/* Clear Button */}
         {inputValue && !disabled && (
-          <button
+          <MagneticButton
             type="button"
             onClick={() => {
               setInputValue('');
@@ -211,7 +212,7 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
             className="w-6 h-6 flex items-center justify-center rounded-full text-zinc-500 hover:text-zinc-200 hover:bg-[#292a33]/70 cursor-pointer transition-colors shrink-0"
           >
             <X size={12} />
-          </button>
+          </MagneticButton>
         )}
 
         {isFocused && (

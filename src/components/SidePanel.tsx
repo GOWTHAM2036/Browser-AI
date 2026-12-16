@@ -1,3 +1,4 @@
+import { MagneticButton } from './MagneticButton';
 import React, { useState, useEffect, useRef } from 'react';
 import { useBrowserStore } from '../store/browserStore';
 import { listen, Event as TauriEvent } from '@tauri-apps/api/event';
@@ -439,26 +440,26 @@ export const SidePanel: React.FC = () => {
           <AriaMark size={22} />
           <h2 className="text-[15px] font-semibold tracking-tight">Aria</h2>
         </div>
-        <button
+        <MagneticButton
           onClick={() => window.dispatchEvent(new CustomEvent('aria-open-settings'))}
           className="icon-button" title="Assistant settings"
         >
           <SettingsIcon size={16} />
-        </button>
-        <button
+        </MagneticButton>
+        <MagneticButton
           onClick={() => setShowDebugDrawer(!showDebugDrawer)}
           aria-pressed={showDebugDrawer} className="icon-button" title="Developer console"
         >
           <Bug size={16} />
-        </button>
-        <button onClick={() => setSidebarOpen(false)} className="icon-button" title="Close assistant">
+        </MagneticButton>
+        <MagneticButton onClick={() => setSidebarOpen(false)} className="icon-button" title="Close assistant">
           <X size={18} />
-        </button>
+        </MagneticButton>
       </header>
 
       {/* Developer Debug Panel Drawer (Collapsible) */}
       {showDebugDrawer && (
-        <div className="border-b border-slate-800 bg-slate-950 p-2 max-h-56 overflow-y-auto">
+        <div className="motion-pop border-b border-slate-800 bg-slate-950 p-2 max-h-56 overflow-y-auto">
           <AgentDebug
             validation={null}
             execution={''}

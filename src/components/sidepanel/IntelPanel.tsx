@@ -1,3 +1,4 @@
+import { MagneticButton } from '../MagneticButton';
 import React from 'react';
 import { BookOpen, Globe, ChevronDown, Check, RefreshCw } from 'lucide-react';
 import { marked } from 'marked';
@@ -31,44 +32,44 @@ export const IntelPanel: React.FC<IntelPanelProps> = ({
     <div className="flex-1 flex flex-col min-h-0 space-y-4">
       {/* Quick Actions */}
       <div className="grid grid-cols-2 gap-2">
-        <button
+        <MagneticButton
           onClick={onSummarize}
           disabled={intelLoading}
           className="flex items-center justify-center gap-2 bg-[#1e293b] hover:bg-slate-700 text-slate-200 py-2.5 rounded-xl text-xs font-semibold border border-slate-800 transition-all cursor-pointer"
         >
           <BookOpen size={14} className="text-blue-400" />
           Summarize
-        </button>
-        <button
+        </MagneticButton>
+        <MagneticButton
           onClick={onExtractKeyPoints}
           disabled={intelLoading}
           className="flex items-center justify-center gap-2 bg-[#1e293b] hover:bg-slate-700 text-slate-200 py-2.5 rounded-xl text-xs font-semibold border border-slate-800 transition-all cursor-pointer"
         >
           <Check size={14} className="text-green-400" />
           Key Points
-        </button>
+        </MagneticButton>
       </div>
 
       <div className="relative">
-        <button
+        <MagneticButton
           onClick={onTranslate}
           disabled={intelLoading}
           className="w-full flex items-center justify-center gap-2 bg-[#1e293b] hover:bg-slate-700 text-slate-200 py-2.5 rounded-xl text-xs font-semibold border border-slate-800 transition-all cursor-pointer"
         >
           <Globe size={14} className="text-purple-400" />
           Translate to {targetLang}
-        </button>
-        <button
+        </MagneticButton>
+        <MagneticButton
           onClick={() => setShowLangDropdown(!showLangDropdown)}
           className="absolute right-0 top-0 h-full px-3 flex items-center justify-center text-slate-500 hover:text-slate-300 transition-colors border-l border-slate-800"
         >
           <ChevronDown size={14} />
-        </button>
+        </MagneticButton>
 
         {showLangDropdown && (
           <div className="absolute top-full mt-1 w-full bg-[#1e293b] border border-slate-800 rounded-xl shadow-2xl z-20 py-1 max-h-48 overflow-y-auto">
             {languages.map((lang) => (
-              <button
+              <MagneticButton
                 key={lang.code}
                 onClick={() => {
                   setTargetLang(lang.code);
@@ -79,7 +80,7 @@ export const IntelPanel: React.FC<IntelPanelProps> = ({
                 }`}
               >
                 {lang.label}
-              </button>
+              </MagneticButton>
             ))}
           </div>
         )}

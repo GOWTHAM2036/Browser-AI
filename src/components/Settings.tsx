@@ -1,3 +1,4 @@
+import { MagneticButton } from './MagneticButton';
 import React, { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useBrowserStore } from '../store/browserStore';
@@ -5,11 +6,68 @@ import { saveApiKey, getApiKey, deleteApiKey, providers, getActiveProvider } fro
 import { dbClearHistory, dbClearTabs } from '../services/db';
 import { Settings, Cpu, Palette, Shield, Keyboard, Check, AlertCircle, RefreshCw, Camera, Mic, Video, Volume2, Eye, EyeOff } from 'lucide-react';
 
+const sections = [
+  { id: 'general', label: 'General', icon: Settings },
+  { id: 'ai', label: 'AI Providers', icon: Cpu },
+  { id: 'appearance', label: 'Appearance', icon: Palette },
+  { id: 'privacy', label: 'Privacy & Security', icon: Shield },
+  { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: Keyboard },
+] as const;
+
 export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { settings, updateSettings } = useBrowserStore();
 
-  const [activeTab, setActiveTab] = useState<'general' | 'ai' | 'appearance' | 'privacy' | 'shortcuts'>('general');
+  const [activeTab, setActiveTab] = useState<typeof sections[number]['id']>('general');
+  const dialog = React.useRef<HTMLDialogElement>(null);
+
+  React.useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  const navigation = React.useRef<HTMLElement>(null);
+  const highlight = React.useRef<HTMLSpanElement>(null);
+
+  React.useLayoutEffect(() => {
+    const nav = navigation.current!;
+    const marker = highlight.current!;
+    const selected = nav.querySelector<HTMLButtonElement>('button[aria-current="page"]')!;
+
+    // Use the stationary button bounds, independent of the magnetic label.
+    const align = () => {
+      const parent = nav.getBoundingClientRect();
+      const button = selected.getBoundingClientRect();
+      const x = button.left - parent.left + nav.scrollLeft;
+      const y = button.top - parent.top + nav.scrollTop;
+      marker.style.transform = `translate(${x}px, ${y}px)`;
+      marker.style.width = `${button.width}px`;
+      marker.style.height = `${button.height}px`;
+    };
+
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(nav);
+    nav.querySelectorAll('button').forEach(button => observer.observe(button));
+    return () => observer.disconnect();
+  }, [activeTab]);
+
   const [notification, setNotification] = useState<{ type: 'success' | 'error', message: string } | null>(null);
+
+  const closeSettings = () => {
+    const element = dialog.current;
+    if (!element || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      onClose();
+      return;
+    }
+    if (element.dataset.closing) return;
+    element.dataset.closing = 'true';
+    const exit = element.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration: 130, easing: 'ease-in', fill: 'forwards'
+    });
+    exit.onfinish = onClose;
+    exit.oncancel = onClose;
+  };
 
   // Auto-dismiss notifications
   useEffect(() => {
@@ -203,91 +261,87 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 bg-[#0b0f19] z-[9999] flex flex-col text-slate-200 select-none">
+    <dialog
+      ref={dialog}
+      aria-label="Aria Browser Settings"
+      onCancel={event => {
+        event.preventDefault();
+        closeSettings();
+      }}
+      className="settings-dialog fixed inset-0 m-0 w-full h-full max-w-none max-h-none bg-[#0d0e12] open:flex flex-col text-slate-200 select-none"
+    >
       {/* Top Header */}
-      <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-[#0f172a]">
+      <div className="flex items-center justify-between px-6 py-4 border-b border-[#292a33] bg-[#14151b]">
         <div className="flex items-center gap-2 font-bold text-sm text-white">
-          <Settings size={18} className="text-[#3b82f6]" />
+          <Settings size={18} className="text-violet-400" />
           Aria Browser Settings
         </div>
-        <button
-          onClick={onClose}
+        <MagneticButton
+          onClick={closeSettings}
           className="px-4 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
         >
           Close Settings
-        </button>
+        </MagneticButton>
       </div>
 
       {/* Toast Notification Banner */}
       {notification && (
-        <div className={`px-6 py-2.5 text-xs font-semibold transition-all duration-300 flex items-center justify-between border-b ${
+        <div className={`motion-pop px-6 py-2.5 text-xs font-semibold transition-all duration-300 flex items-center justify-between border-b ${
           notification.type === 'success' 
             ? 'bg-green-950/40 text-green-400 border-green-800/50' 
             : 'bg-red-950/40 text-red-400 border-red-800/50'
         }`}>
           <span>{notification.message}</span>
-          <button 
+          <MagneticButton
             onClick={() => setNotification(null)}
             className="text-slate-400 hover:text-slate-200 cursor-pointer font-bold ml-2"
           >
             ✕
-          </button>
+          </MagneticButton>
         </div>
       )}
 
-      {/* Main Container */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left Navigation bar */}
-        <div className="w-60 border-r border-slate-800 bg-slate-900/40 p-4 space-y-1">
-          <button
-            onClick={() => setActiveTab('general')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg transition-all text-left cursor-pointer ${
-              activeTab === 'general' ? 'bg-[#1e293b] text-white font-medium shadow' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            }`}
-          >
-            <Settings size={14} />
-            General
-          </button>
-          <button
-            onClick={() => setActiveTab('ai')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg transition-all text-left cursor-pointer ${
-              activeTab === 'ai' ? 'bg-[#1e293b] text-white font-medium shadow' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            }`}
-          >
-            <Cpu size={14} />
-            AI Providers
-          </button>
-          <button
-            onClick={() => setActiveTab('appearance')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg transition-all text-left cursor-pointer ${
-              activeTab === 'appearance' ? 'bg-[#1e293b] text-white font-medium shadow' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            }`}
-          >
-            <Palette size={14} />
-            Appearance
-          </button>
-          <button
-            onClick={() => setActiveTab('privacy')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg transition-all text-left cursor-pointer ${
-              activeTab === 'privacy' ? 'bg-[#1e293b] text-white font-medium shadow' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            }`}
-          >
-            <Shield size={14} />
-            Privacy & Security
-          </button>
-          <button
-            onClick={() => setActiveTab('shortcuts')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg transition-all text-left cursor-pointer ${
-              activeTab === 'shortcuts' ? 'bg-[#1e293b] text-white font-medium shadow' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            }`}
-          >
-            <Keyboard size={14} />
-            Keyboard Shortcuts
-          </button>
-        </div>
+      <div className="flex-1 min-h-0 flex max-[1180px]:flex-col w-full max-w-[784px] mx-auto py-6 max-[1180px]:py-2">
+        <nav
+          ref={navigation}
+          aria-label="Settings sections"
+          className="relative isolate shrink-0 w-56 overflow-y-auto p-3 flex flex-col gap-1 max-[1180px]:w-full max-[1180px]:flex-row max-[1180px]:justify-center max-[1180px]:flex-wrap max-[1180px]:gap-0"
+        >
+          <span
+            ref={highlight}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0 -z-10 rounded-lg bg-violet-400/15 motion-safe:transition-[transform,width,height] motion-safe:duration-300 motion-safe:ease-[cubic-bezier(.22,1,.36,1)]"
+          />
+          {sections.map(({ id, label, icon: Icon }, index) => (
+            <MagneticButton
+              type="button"
+              key={id}
+              id={`section-${id}`}
+              aria-current={activeTab === id ? 'page' : undefined}
+              onClick={() => setActiveTab(id)}
+              onKeyDown={event => {
+                const moves: Record<string, number> = {
+                  ArrowDown: index + 1, ArrowRight: index + 1,
+                  ArrowUp: index - 1, ArrowLeft: index - 1,
+                  Home: 0, End: sections.length - 1,
+                };
+                const next = moves[event.key];
+                if (next === undefined) return;
+                event.preventDefault();
+                const section = sections[(next + sections.length) % sections.length];
+                setActiveTab(section.id);
+                document.getElementById(`section-${section.id}`)?.focus();
+              }}
+              className="shrink-0 w-full max-[1180px]:w-auto flex items-center gap-2.5 px-3 py-3 text-[13px] rounded-lg text-left cursor-pointer text-zinc-400 hover:text-white hover:not-[aria-current]:bg-white/5 aria-[current=page]:text-violet-200"
+            >
+              <Icon size={16} aria-hidden="true" />
+              {label}
+            </MagneticButton>
+          ))}
+        </nav>
 
-        {/* Right Content Panel */}
-        <div className="flex-1 overflow-y-auto p-8 max-w-3xl">
+        <section key={activeTab} aria-labelledby={`section-${activeTab}`}
+          className="flex-1 min-w-0 overflow-y-auto p-6 rounded-2xl bg-[#14151b] border border-[#292a33]">
           {activeTab === 'general' && (
             /* ================= GENERAL ================= */
             <div className="space-y-6 text-left">
@@ -397,14 +451,14 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                       placeholder={`Enter ${selectedProviderId} API key...`}
                       className="w-full bg-[#0b0f19] border border-slate-700 rounded-lg py-2 pl-3 pr-10 text-xs outline-none focus:border-blue-500 font-mono text-slate-200"
                     />
-                    <button
+                    <MagneticButton
                       type="button"
                       onClick={() => setShowApiKey(!showApiKey)}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1 cursor-pointer"
                       title={showApiKey ? "Hide API Key" : "Show API Key"}
                     >
                       {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                    </button>
+                    </MagneticButton>
                   </div>
                   <span className="text-[10px] text-slate-500">
                     *Keys are saved securely in your native system keychain/credentials store, never exposed.
@@ -430,21 +484,21 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
               {/* Controls */}
               <div className="flex items-center gap-3 mt-4">
-                <button
+                <MagneticButton
                   onClick={handleTestConnection}
                   disabled={testStatus === 'testing'}
                   className="px-4 py-2 bg-[#1e293b] hover:bg-slate-800 border border-slate-700 rounded-lg text-xs font-semibold cursor-pointer flex items-center gap-1.5 text-white"
                 >
                   {testStatus === 'testing' && <RefreshCw size={12} className="animate-spin" />}
                   Test Connection
-                </button>
+                </MagneticButton>
 
-                <button
+                <MagneticButton
                   onClick={handleSaveAISettings}
                   className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-xs font-semibold text-white cursor-pointer"
                 >
                   Save Configuration
-                </button>
+                </MagneticButton>
               </div>
 
               {/* Test Status Banner */}
@@ -538,19 +592,19 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                       <Video size={13} className="text-emerald-400" /> Hardware Test
                     </span>
                     {!mediaTesting ? (
-                      <button
+                      <MagneticButton
                         onClick={() => startMediaTest('both')}
                         className="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 rounded-lg text-[11px] font-semibold text-white cursor-pointer transition-all flex items-center gap-1"
                       >
                         <Camera size={12} /> Test Camera & Mic
-                      </button>
+                      </MagneticButton>
                     ) : (
-                      <button
+                      <MagneticButton
                         onClick={stopMediaTest}
                         className="px-3 py-1.5 bg-red-600 hover:bg-red-500 rounded-lg text-[11px] font-semibold text-white cursor-pointer transition-all"
                       >
                         Stop Test
-                      </button>
+                      </MagneticButton>
                     )}
                   </div>
 
@@ -586,24 +640,24 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                       </p>
                       
                       <div className="flex items-center gap-2 pt-1 flex-wrap">
-                        <button
+                        <MagneticButton
                           onClick={handleResetPermissions}
                           className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-slate-950 rounded-lg text-[11px] font-bold cursor-pointer transition-all flex items-center gap-1"
                         >
                           <RefreshCw size={12} /> Reset Saved Permission & Re-prompt
-                        </button>
-                        <button
+                        </MagneticButton>
+                        <MagneticButton
                           onClick={() => startMediaTest('video')}
                           className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg text-[11px] font-semibold cursor-pointer transition-all"
                         >
                           Camera Only
-                        </button>
-                        <button
+                        </MagneticButton>
+                        <MagneticButton
                           onClick={() => startMediaTest('audio')}
                           className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg text-[11px] font-semibold cursor-pointer transition-all"
                         >
                           Mic Only
-                        </button>
+                        </MagneticButton>
                       </div>
 
                       <div className="text-[10px] text-slate-400 border-t border-amber-900/50 pt-2 space-y-1">
@@ -628,12 +682,12 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 <p className="text-[10px] text-slate-500 leading-normal max-w-md">
                   This action clears all browser search autocomplete lines, history entries, and active tab profiles.
                 </p>
-                <button
+                <MagneticButton
                   onClick={handleClearBrowsingData}
                   className="px-4 py-2 bg-red-650 hover:bg-red-550 border border-red-900 rounded-lg text-xs font-semibold text-white max-w-max cursor-pointer mt-1"
                 >
                   Clear Browsing Data
-                </button>
+                </MagneticButton>
               </div>
             </div>
           )}
@@ -677,8 +731,8 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               </div>
             </div>
           )}
-        </div>
+        </section>
       </div>
-    </div>
+    </dialog>
   );
 };

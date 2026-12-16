@@ -1,3 +1,4 @@
+import { MagneticButton } from '../MagneticButton';
 import React from 'react';
 
 export interface TimelineItem {
@@ -27,7 +28,7 @@ export const AgentTimeline: React.FC<AgentTimelineProps> = ({
       <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-2">
         <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Action Feed</span>
         <div className="flex bg-slate-950/50 rounded-lg p-0.5 border border-slate-800">
-          <button
+          <MagneticButton
             onClick={() => setFeedMode('timeline')}
             className={`px-2 py-1 text-[9px] font-bold rounded transition-all cursor-pointer ${
               feedMode === 'timeline'
@@ -36,8 +37,8 @@ export const AgentTimeline: React.FC<AgentTimelineProps> = ({
             }`}
           >
             Timeline
-          </button>
-          <button
+          </MagneticButton>
+          <MagneticButton
             onClick={() => setFeedMode('logs')}
             className={`px-2 py-1 text-[9px] font-bold rounded transition-all cursor-pointer ${
               feedMode === 'logs'
@@ -46,7 +47,7 @@ export const AgentTimeline: React.FC<AgentTimelineProps> = ({
             }`}
           >
             Raw Logs
-          </button>
+          </MagneticButton>
         </div>
       </div>
 

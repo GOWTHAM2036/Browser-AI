@@ -1,3 +1,4 @@
+import { MagneticButton } from './MagneticButton';
 import React, { useState, useEffect, useRef } from 'react';
 import { useBrowserStore } from '../store/browserStore';
 import { listen, Event } from '@tauri-apps/api/event';
@@ -231,7 +232,7 @@ export const ReaderMode: React.FC = () => {
   };
 
   return (
-    <div className={`absolute inset-x-0 bottom-0 top-[80px] z-[999] flex flex-col ${getThemeClasses()} overflow-hidden`}>
+    <div className={`motion-pop absolute inset-x-0 bottom-0 top-[80px] z-[999] flex flex-col ${getThemeClasses()} overflow-hidden`}>
       {/* Top Toolbar */}
       <div className={`flex items-center justify-between px-6 py-3 border-b ${
         theme === 'dark' ? 'border-slate-850 bg-slate-900' : 'border-slate-300/40 bg-slate-100/50'
@@ -245,56 +246,56 @@ export const ReaderMode: React.FC = () => {
         <div className="flex items-center gap-4 text-xs">
           {/* Font Controls */}
           <div className="flex items-center gap-1.5 border-r border-slate-300/60 pr-4">
-            <button
+            <MagneticButton
               onClick={() => setFontFamily('sans')}
               className={`px-2 py-0.5 rounded cursor-pointer ${fontFamily === 'sans' ? 'bg-[#3b82f6] text-white' : 'hover:bg-slate-200/50'}`}
             >
               Sans
-            </button>
-            <button
+            </MagneticButton>
+            <MagneticButton
               onClick={() => setFontFamily('serif')}
               className={`px-2 py-0.5 rounded cursor-pointer ${fontFamily === 'serif' ? 'bg-[#3b82f6] text-white' : 'hover:bg-slate-200/50'}`}
             >
               Serif
-            </button>
-            <button
+            </MagneticButton>
+            <MagneticButton
               onClick={() => setFontFamily('mono')}
               className={`px-2 py-0.5 rounded cursor-pointer ${fontFamily === 'mono' ? 'bg-[#3b82f6] text-white' : 'hover:bg-slate-200/50'}`}
             >
               Mono
-            </button>
+            </MagneticButton>
           </div>
 
           {/* Sizing Controls */}
           <div className="flex items-center gap-2 border-r border-slate-300/60 pr-4">
-            <button
+            <MagneticButton
               onClick={() => setFontSize(prev => Math.max(12, prev - 1))}
               className="px-2 py-0.5 rounded border border-slate-400/30 hover:bg-slate-200/50 cursor-pointer font-bold"
             >
               A-
-            </button>
+            </MagneticButton>
             <span className="font-semibold">{fontSize}px</span>
-            <button
+            <MagneticButton
               onClick={() => setFontSize(prev => Math.min(26, prev + 1))}
               className="px-2 py-0.5 rounded border border-slate-400/30 hover:bg-slate-200/50 cursor-pointer font-bold"
             >
               A+
-            </button>
+            </MagneticButton>
           </div>
 
           {/* Theme Selector */}
           <div className="flex items-center gap-1.5 border-r border-slate-300/60 pr-4">
-            <button
+            <MagneticButton
               onClick={() => setTheme('light')}
               className={`w-5 h-5 rounded-full border border-slate-400/30 bg-white cursor-pointer ${theme === 'light' ? 'ring-2 ring-blue-500' : ''}`}
               title="Light"
             />
-            <button
+            <MagneticButton
               onClick={() => setTheme('sepia')}
               className={`w-5 h-5 rounded-full border border-slate-400/30 bg-[#f4ecd8] cursor-pointer ${theme === 'sepia' ? 'ring-2 ring-blue-500' : ''}`}
               title="Sepia"
             />
-            <button
+            <MagneticButton
               onClick={() => setTheme('dark')}
               className={`w-5 h-5 rounded-full border border-slate-400/30 bg-slate-900 cursor-pointer ${theme === 'dark' ? 'ring-2 ring-blue-500' : ''}`}
               title="Dark"
@@ -304,35 +305,35 @@ export const ReaderMode: React.FC = () => {
           {/* TTS Controls */}
           <div className="flex items-center gap-2 border-r border-slate-300/60 pr-4">
             {!isPlaying ? (
-              <button
+              <MagneticButton
                 onClick={handlePlayTTS}
                 className="p-1.5 rounded-full bg-green-600 hover:bg-green-500 text-white cursor-pointer"
                 title="Play Audio Description"
               >
                 <Play size={11} fill="white" />
-              </button>
+              </MagneticButton>
             ) : (
-              <button
+              <MagneticButton
                 onClick={handlePauseTTS}
                 className="p-1.5 rounded-full bg-yellow-600 hover:bg-yellow-500 text-white cursor-pointer"
                 title="Pause"
               >
                 <Pause size={11} fill="white" />
-              </button>
+              </MagneticButton>
             )}
             {(isPlaying || isPaused) && (
-              <button
+              <MagneticButton
                 onClick={handleStopTTS}
                 className="p-1.5 rounded-full bg-red-650 hover:bg-red-550 text-white cursor-pointer"
                 title="Stop"
               >
                 <Square size={11} fill="white" />
-              </button>
+              </MagneticButton>
             )}
           </div>
 
           {/* Save to Reading List */}
-          <button
+          <MagneticButton
             onClick={handleSaveToReadingList}
             className={`flex items-center gap-1.5 py-1 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
               isSaved 
@@ -351,17 +352,17 @@ export const ReaderMode: React.FC = () => {
                 Save Reading List
               </>
             )}
-          </button>
+          </MagneticButton>
         </div>
 
         {/* Exit Button */}
-        <button
+        <MagneticButton
           onClick={() => setReaderModeActive(false)}
           className="p-1.5 rounded-lg border border-slate-400/30 hover:bg-slate-200/50 cursor-pointer"
           title="Exit Reader Mode"
         >
           <X size={14} />
-        </button>
+        </MagneticButton>
       </div>
 
       {/* Main Content Area */}
@@ -376,12 +377,12 @@ export const ReaderMode: React.FC = () => {
         {error && (
           <div className="max-w-xl mx-auto py-20 text-center">
             <p className="text-red-500 text-sm font-semibold mb-4">{error}</p>
-            <button
+            <MagneticButton
               onClick={loadReaderContent}
               className="px-4 py-2 rounded bg-[#3b82f6] text-white text-xs font-semibold cursor-pointer"
             >
               Retry
-            </button>
+            </MagneticButton>
           </div>
         )}
 

@@ -16,7 +16,7 @@ export function PanelFrame({ left, children }: { left: boolean; children: ReactN
   return (
     <aside
       aria-label="Aria assistant"
-      className={`relative shrink-0 flex flex-col h-full bg-[var(--panel)] text-zinc-100 border-[var(--line)] ${left ? 'border-r' : 'border-l'}`}
+      className={`assistant-frame relative shrink-0 flex flex-col h-full bg-[var(--panel)] text-zinc-100 border-[var(--line)] ${left ? 'border-r' : 'border-l'}`}
       style={{ width, maxWidth: 'min(100%, max(300px, 55vw))' }}
     >
       <div

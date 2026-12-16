@@ -1251,6 +1251,55 @@ test('sidebar layout hides leaked native views and only shows the latest tab ins
   assert.ok(calls.every(c => c.x < 0));
 });
 
+test('background tabs pause players and block playlist autoplay until reselected', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const { syncTabLayout, calls } = await loadTabLayoutHarness();
+  const rect = { left: 0, top: 88, width: 900, height: 700 };
+  const listeners = new Set();
+  class Player {
+    paused = false;
+    pause() { this.paused = true; }
+    play() {
+      this.paused = false;
+      for (const listener of listeners) listener({ target: this });
+    }
+  }
+  const video = new Player();
+  const audio = new Player();
+  const context = {
+    window: {}, HTMLMediaElement: Player,
+    document: {
+      querySelectorAll: selector => selector === 'video, audio' ? [video, audio] : [],
+      addEventListener(type, fn, capture) { if (type === 'play' && capture) listeners.add(fn); },
+      removeEventListener(type, fn, capture) { if (type === 'play' && capture) listeners.delete(fn); }
+    }
+  };
+  const mediaCalls = () => calls.filter(c => c.cmd === 'eval_tab_webview');
+  const apply = label => runInNewContext(mediaCalls().find(c => c.webviewLabel === label).js, context);
+
+  await syncTabLayout('a', rect, false, true);
+  apply('tab-a');
+  assert.equal(video.paused, false);
+  apply('tab-orphan');
+  assert.ok(video.paused && audio.paused);
+  calls.length = 0;
+  await syncTabLayout('a', { ...rect, width: 720 }, false, true);
+  assert.equal(mediaCalls().length, 0);
+  await syncTabLayout('b', rect, false, true);
+  apply('tab-a');
+  const next = new Player();
+  next.play();
+  assert.equal(next.paused, true);
+  assert.equal(listeners.size, 1);
+  calls.length = 0;
+  await syncTabLayout('a', rect, false, true);
+  apply('tab-a');
+  assert.equal(next.paused, true);
+  next.play();
+  assert.equal(next.paused, false);
+  assert.equal(listeners.size, 0);
+});
+
 test('completed Aria cards render tables and safe links without active controls', async () => {
   const { renderToStaticMarkup } = await import('react-dom/server');
   const { createElement } = await import('react');
