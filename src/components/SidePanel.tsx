@@ -2,7 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useBrowserStore } from '../store/browserStore';
 import { listen, Event as TauriEvent } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
-import { Sparkles, Bug, X, Settings as SettingsIcon } from 'lucide-react';
+import { Bug, X, Settings as SettingsIcon } from 'lucide-react';
+import { AriaMark } from './AriaMark';
+import { PanelFrame } from './sidepanel/PanelFrame';
 import { getActiveProvider, getApiKey } from '../services/ai';
 import { dbGetChatHistory, dbAddChatMessage, dbClearChatHistory } from '../services/db';
 import { Message, AgentStepItem, AgentMessageData } from '../types';
@@ -11,7 +13,6 @@ import { runAutoQuizSolver } from '../services/agent/quizSolver';
 import { globalAgentStateMachine } from '../services/agent/executionStateMachine';
 import { useAgentExecutionStore } from '../store/agentExecutionStore';
 import { finishMessage, restoreMessage } from '../services/agent/messageState';
-import hljs from 'highlight.js';
 import 'highlight.js/styles/github-dark.css';
 
 // Sub-components
@@ -164,10 +165,15 @@ export const SidePanel: React.FC = () => {
 
   // Syntax highlighting for markdown code blocks
   useEffect(() => {
-    document.querySelectorAll('pre code').forEach((block) => {
-      hljs.highlightElement(block as HTMLElement);
+    if (isGenerating || isAgentRunning || !sidebarOpen) return;
+    const blocks = document.querySelectorAll<HTMLElement>('.aria-markdown pre code:not([data-highlighted])');
+    if (!blocks.length) return;
+    let cancelled = false;
+    void import('highlight.js').then(({ default: hljs }) => {
+      if (!cancelled) blocks.forEach(block => hljs.highlightElement(block));
     });
-  }, [messages, showDebugDrawer]);
+    return () => { cancelled = true; };
+  }, [messages, isGenerating, isAgentRunning, sidebarOpen]);
 
   // Helper: Extract text from active webview
   const extractPageContent = (): Promise<string> => {
@@ -427,51 +433,28 @@ export const SidePanel: React.FC = () => {
   if (!sidebarOpen) return null;
 
   return (
-    <div className="flex flex-col h-full w-[360px] min-w-[360px] border-l border-slate-800 bg-[#0b0f19] select-none text-slate-200 shadow-2xl">
-      {/* Unified Sidebar Header */}
-      <div className="flex items-center justify-between px-3.5 py-3 border-b border-slate-800 bg-[#0f172a]">
-        <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 shadow-md">
-            <Sparkles size={14} className="text-white animate-pulse" />
-          </div>
-          <div>
-            <h2 className="font-semibold text-xs text-white leading-none">Aria Assistant</h2>
-            <span className="text-[9px] text-slate-400 font-mono">
-              {settings.aiProvider} ({settings.aiModel || 'default'})
-            </span>
-          </div>
+    <PanelFrame left={settings.sidebarPosition === 'left'}>
+      <header className="flex items-center gap-1 px-3 py-3 border-b border-[var(--line)]">
+        <div className="flex items-center gap-2 flex-1 pl-1">
+          <AriaMark size={22} />
+          <h2 className="text-[15px] font-semibold tracking-tight">Aria</h2>
         </div>
-
-        <div className="flex items-center gap-1">
-          {/* Settings Button */}
-          <button
-            onClick={() => window.dispatchEvent(new CustomEvent('aria-open-settings'))}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-all cursor-pointer"
-            title="Settings"
-          >
-            <SettingsIcon size={14} />
-          </button>
-
-          {/* Debug Toggle Icon */}
-          <button
-            onClick={() => setShowDebugDrawer(!showDebugDrawer)}
-            className={`p-1.5 rounded-lg text-xs transition-all cursor-pointer ${
-              showDebugDrawer ? 'bg-purple-900/50 text-purple-300 border border-purple-700/50' : 'text-slate-400 hover:bg-slate-800'
-            }`}
-            title="Toggle Developer Debug Console"
-          >
-            <Bug size={14} />
-          </button>
-
-          {/* Close Sidebar */}
-          <button
-            onClick={() => setSidebarOpen(false)}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-all cursor-pointer"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      </div>
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent('aria-open-settings'))}
+          className="icon-button" title="Assistant settings"
+        >
+          <SettingsIcon size={16} />
+        </button>
+        <button
+          onClick={() => setShowDebugDrawer(!showDebugDrawer)}
+          aria-pressed={showDebugDrawer} className="icon-button" title="Developer console"
+        >
+          <Bug size={16} />
+        </button>
+        <button onClick={() => setSidebarOpen(false)} className="icon-button" title="Close assistant">
+          <X size={18} />
+        </button>
+      </header>
 
       {/* Developer Debug Panel Drawer (Collapsible) */}
       {showDebugDrawer && (
@@ -505,9 +488,9 @@ export const SidePanel: React.FC = () => {
           onCopyMessage={handleCopy}
           copiedId={copiedId}
           messagesEndRef={messagesEndRef}
-          providerName={settings.aiProvider}
+          providerName={settings.aiModel || settings.aiProvider}
         />
       </div>
-    </div>
+    </PanelFrame>
   );
 };

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useBrowserStore } from '../store/browserStore';
-import { Search, Sparkles, History, Bookmark, ArrowRight, X } from 'lucide-react';
+import { Search, Sparkles, History, Bookmark, ArrowRight, X, Lock } from 'lucide-react';
 import { normalizeUrl } from '../services/utils';
 
 export interface OmniboxProps {
@@ -24,9 +24,11 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
 
   const activeTab = tabs.find(t => t.id === activeTabId);
   const [inputValue, setInputValue] = useState('');
+  const [isFocused, setIsFocused] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [suggestionIdx, setSuggestionIdx] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   // Sync input value with active tab URL
   useEffect(() => {
@@ -40,6 +42,7 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setShowSuggestions(false);
+        setIsFocused(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -51,7 +54,7 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
     setInputValue(e.target.value);
     setShowSuggestions(true);
     setSuggestionIdx(-1);
-    
+
     // Auto-detect Ask AI prefix
     if (e.target.value.startsWith('/ai ')) {
       setAskAiActive(true);
@@ -63,15 +66,15 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
   // Get matching suggestions
   const getSuggestions = () => {
     if (disabled || !inputValue.trim()) return [];
-    
+
     const query = inputValue.toLowerCase();
-    
+
     // Suggest bookmarks
     const matchedBookmarks = bookmarks
       .filter(b => b.title.toLowerCase().includes(query) || b.url.toLowerCase().includes(query))
       .slice(0, 3)
       .map(b => ({ type: 'bookmark', title: b.title, url: b.url }));
-      
+
     // Suggest history
     const matchedHistory = history
       .filter(h => h.title.toLowerCase().includes(query) || h.url.toLowerCase().includes(query))
@@ -96,7 +99,7 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
       setSuggestionIdx(prev => Math.max(prev - 1, -1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      
+
       let targetUrl = inputValue;
       if (suggestionIdx >= 0 && suggestions[suggestionIdx]) {
         targetUrl = suggestions[suggestionIdx].url;
@@ -105,19 +108,19 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
       if (e.ctrlKey || e.metaKey || askAiActive) {
         // "Ask AI" mode! Forward query directly to the AI panel
         const queryText = askAiActive ? targetUrl.replace(/^\/ai\s+/, '') : targetUrl;
-        
+
         // Open sidebar & set chat mode
         if (!sidebarOpen) {
           await setSidebarOpen(true);
         }
         setSidebarMode('chat');
-        
+
         // Trigger custom chat event to send query to AI Sidepanel
         const customEvent = new CustomEvent('aria-ask-ai', { detail: queryText });
         window.dispatchEvent(customEvent);
 
         // Reset input and close dropdown
-        setInputValue(activeTab?.url || '');
+        setInputValue(activeTab?.url === 'about:blank' ? '' : activeTab?.url || '');
         setAskAiActive(false);
         setShowSuggestions(false);
       } else {
@@ -128,8 +131,11 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
         setShowSuggestions(false);
       }
     } else if (e.key === 'Escape') {
+      setAskAiActive(false);
       setShowSuggestions(false);
-      if (activeTab) setInputValue(activeTab.url);
+      if (activeTab) {
+        setInputValue(activeTab.url === 'about:blank' ? '' : activeTab.url);
+      }
     }
   };
 
@@ -140,90 +146,119 @@ export const Omnibox: React.FC<OmniboxProps> = ({ disabled = false }) => {
     setShowSuggestions(false);
   };
 
+  const isHttps = Boolean(activeTab?.url?.startsWith('https://'));
+
   return (
-    <div ref={containerRef} className="relative flex-1 min-w-[200px] max-w-2xl mx-2 select-none">
-      <div className={`relative flex items-center bg-[#0b0f19] border rounded-lg transition-all duration-200 ${
-        disabled
-          ? 'border-slate-800 opacity-60 cursor-not-allowed bg-slate-900/60'
-          : askAiActive 
-            ? 'border-purple-500 ring-2 ring-purple-500/20' 
-            : 'border-slate-700/80 focus-within:border-[#3b82f6] focus-within:ring-2 focus-within:ring-[#3b82f6]/20'
-      }`}>
-        <div className="pl-2.5 text-slate-400 shrink-0">
+    <div ref={containerRef} className="relative flex-1 min-w-0 mx-2 select-none">
+      <div
+        className={`relative flex items-center h-8 rounded-full border transition-all duration-200 pl-3 pr-1 gap-1.5 ${
+          disabled
+            ? 'bg-[#0d0e12]/80 border-[#292a33]/60 opacity-60 cursor-not-allowed'
+            : askAiActive
+              ? 'bg-[#14151b] border-violet-400 ring-2 ring-violet-400/20 shadow-sm'
+              : 'bg-[#14151b] border-[#292a33] focus-within:border-violet-400/70 focus-within:ring-2 focus-within:ring-violet-400/15'
+        }`}
+      >
+        {/* Leading Status / Search Icon */}
+        <div className="flex items-center justify-center w-4 h-4 shrink-0 text-zinc-400" aria-hidden="true">
           {askAiActive ? (
-            <Sparkles size={13} className="text-purple-400 animate-pulse" />
+            <Sparkles size={13} className="text-violet-400 animate-pulse" />
+          ) : !isFocused && isHttps && inputValue === activeTab?.url ? (
+            <Lock size={12} className="text-emerald-400/80" />
           ) : (
-            <Search size={13} />
+            <Search size={13} className="text-zinc-400" />
           )}
         </div>
 
         <input
+          id="aria-address"
+          ref={inputRef}
           type="text"
           value={inputValue}
           disabled={disabled}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
-          onFocus={() => { if (!disabled) setShowSuggestions(true); }}
+          onFocus={() => {
+            setIsFocused(true);
+            if (!disabled) inputRef.current?.select();
+          }}
+          onBlur={() => setIsFocused(false)}
+          aria-label={askAiActive ? 'Ask Aria' : 'Address bar and search'}
           placeholder={
             disabled
-              ? "Address bar locked while agent is running..."
+              ? 'Address bar locked while agent is running...'
               : askAiActive
-                ? "Ask AI anything... (Enter to submit)"
-                : "Search or type URL... (Ctrl+Enter to Ask AI)"
+                ? 'Ask Aria anything... (Enter to submit)'
+                : 'Search or enter URL... (Ctrl+Enter to Ask Aria)'
           }
-          title={disabled ? "Address bar locked while agent is running. Pause agent to navigate." : undefined}
-          className={`w-full bg-transparent border-0 py-1 pl-2 pr-14 text-xs text-slate-100 outline-none placeholder-slate-500 font-sans ${
-            disabled ? 'cursor-not-allowed text-slate-400' : ''
+          title={disabled ? 'Address bar locked while agent is running. Pause agent to navigate.' : undefined}
+          className={`w-full min-w-0 bg-transparent border-0 py-1 text-[13px] text-zinc-100 outline-none placeholder-zinc-500 font-sans ${
+            disabled ? 'cursor-not-allowed text-zinc-500' : ''
           }`}
         />
 
-        {inputValue && (
+        {/* Clear Button */}
+        {inputValue && !disabled && (
           <button
-            onClick={() => setInputValue('')}
-            className="p-1 mr-1 text-slate-500 hover:text-slate-300 rounded cursor-pointer transition-colors"
+            type="button"
+            onClick={() => {
+              setInputValue('');
+              setAskAiActive(false);
+              inputRef.current?.focus();
+            }}
+            aria-label="Clear address bar"
             title="Clear"
+            className="w-6 h-6 flex items-center justify-center rounded-full text-zinc-500 hover:text-zinc-200 hover:bg-[#292a33]/70 cursor-pointer transition-colors shrink-0"
           >
-            <X size={11} />
+            <X size={12} />
           </button>
         )}
 
-        <div className="pr-2 flex items-center shrink-0 text-[10px] text-slate-500">
-          {askAiActive ? (
-            <span className="bg-purple-950 text-purple-300 border border-purple-800 px-1.5 py-0.5 rounded-md flex items-center gap-1 font-medium">
-              AI mode
-            </span>
-          ) : (
-            <span className="border border-slate-800 bg-slate-900/90 px-1 py-0.5 rounded text-[9px] text-slate-400 font-mono">
-              Ctrl+Enter
-            </span>
-          )}
-        </div>
+        {isFocused && (
+          <kbd className="hidden md:inline shrink-0 mr-2 text-[11px] text-zinc-400">
+            {askAiActive ? 'Ask Aria' : 'Ctrl + Enter for Aria'}
+          </kbd>
+        )}
       </div>
 
       {/* Autocomplete suggestions dropdown */}
       {showSuggestions && suggestions.length > 0 && (
-        <div className="absolute left-0 right-0 mt-1 bg-[#0b0f19] border border-slate-800 rounded-lg shadow-2xl overflow-hidden z-[9999] max-h-64 overflow-y-auto">
+        <div
+          role="listbox"
+          aria-label="Address bar suggestions"
+          className="absolute left-0 right-0 mt-1.5 bg-[#14151b] border border-[#292a33] rounded-2xl shadow-2xl overflow-hidden z-[9999] max-h-64 overflow-y-auto py-1"
+        >
           {suggestions.map((s, idx) => {
             const isSelected = idx === suggestionIdx;
             return (
               <div
-                key={idx}
+                key={`${s.type}-${s.url}-${idx}`}
+                role="option"
+                aria-selected={isSelected}
                 onClick={() => handleSelectSuggestion(s.url)}
                 onMouseEnter={() => setSuggestionIdx(idx)}
-                className={`flex items-center gap-2.5 px-3 py-2 text-xs cursor-pointer border-l-2 transition-all ${
-                  isSelected 
-                    ? 'bg-[#1e293b] border-blue-400 text-white' 
-                    : 'border-transparent text-slate-400 hover:bg-[#131b2e] hover:text-slate-200'
+                className={`flex items-center gap-2.5 px-3.5 py-2 text-xs cursor-pointer border-l-2 transition-all ${
+                  isSelected
+                    ? 'bg-[#1c1e27] border-violet-400 text-zinc-100'
+                    : 'border-transparent text-zinc-400 hover:bg-[#1a1b23] hover:text-zinc-200'
                 }`}
               >
-                <div className="text-slate-500 shrink-0">
-                  {s.type === 'bookmark' ? <Bookmark size={12} className="text-yellow-500" /> : <History size={12} />}
+                <div className="text-zinc-500 shrink-0" aria-hidden="true">
+                  {s.type === 'bookmark' ? (
+                    <Bookmark size={12} className="text-amber-400" />
+                  ) : (
+                    <History size={12} />
+                  )}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="font-medium truncate text-slate-200 text-xs">{s.title}</div>
-                  <div className="text-[10px] text-slate-500 truncate">{s.url}</div>
+                  <div className="font-medium truncate text-zinc-200 text-xs">{s.title}</div>
+                  <div className="text-[10px] text-zinc-500 truncate">{s.url}</div>
                 </div>
-                <ArrowRight size={12} className={`shrink-0 opacity-0 ${isSelected ? 'opacity-100 text-blue-400' : ''}`} />
+                <ArrowRight
+                  size={12}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-opacity ${isSelected ? 'opacity-100 text-violet-400' : 'opacity-0'}`}
+                />
               </div>
             );
           })}

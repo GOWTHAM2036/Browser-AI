@@ -1,26 +1,138 @@
 import React, { useState } from 'react';
-import { 
-  Send, 
-  RefreshCw, 
-  Copy, 
-  Check, 
-  Sparkles, 
-  BookOpen, 
-  Globe, 
-  Play, 
-  Pause, 
-  StopCircle, 
-  ChevronDown, 
-  ChevronUp, 
-  Terminal, 
+import {
+  ArrowUp,
+  ArrowUpRight,
+  Trash2,
+  SlidersHorizontal,
+  RefreshCw,
+  Copy,
+  Check,
+  Sparkles,
+  BookOpen,
+  Globe,
+  Play,
+  Pause,
+  StopCircle,
+  ChevronDown,
+  ChevronUp,
+  Terminal,
   Bot,
   Zap,
   GraduationCap,
-  AlertCircle
+  AlertCircle,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Square
 } from 'lucide-react';
-import { Message, AgentExecutionState } from '../../types';
+import { Message, AgentExecutionState, AgentStepItem } from '../../types';
 import { useAgentExecutionStore } from '../../store/agentExecutionStore';
-import { marked } from 'marked';
+import { SafeMarkdown } from './SafeMarkdown';
+import { AriaMark } from '../AriaMark';
+
+const suggestions = [
+  { icon: BookOpen, label: 'Summarize this page', prompt: 'Summarize this page' },
+  { icon: Zap, label: 'Find key points', prompt: 'Extract key points from this page' },
+  { icon: Globe, label: 'Translate this page', prompt: 'Translate this page to ' },
+  { icon: Sparkles, label: 'Automate a task', prompt: 'Open ' },
+  { icon: GraduationCap, label: 'Solve a quiz', prompt: 'Auto solve quiz / assessment' },
+];
+
+const ACTION_LABELS: Record<string, { active: string; done: string }> = {
+  click: { active: 'Clicking element', done: 'Clicked element' },
+  type: { active: 'Typing text', done: 'Typed text' },
+  navigate: { active: 'Navigating to page', done: 'Navigated to page' },
+  scroll: { active: 'Scrolling page', done: 'Scrolled page' },
+  wait: { active: 'Waiting for page', done: 'Waited for page' },
+  extract: { active: 'Reading page content', done: 'Read page content' },
+  read: { active: 'Reading page content', done: 'Read page content' },
+  select: { active: 'Selecting option', done: 'Selected option' },
+  hover: { active: 'Hovering element', done: 'Hovered element' },
+  submit: { active: 'Submitting form', done: 'Submitted form' },
+  done: { active: 'Finishing task', done: 'Task finished' },
+  finish: { active: 'Finishing task', done: 'Task finished' },
+  error: { active: 'Step failed', done: 'Step failed' }
+};
+
+const formatHumanStep = (item: AgentStepItem): { title: string; subtitle?: string } => {
+  const normalized = (item.actionType || '').toLowerCase();
+  const mapped = ACTION_LABELS[normalized];
+  const baseLabel = mapped
+    ? item.status === 'pending'
+      ? mapped.active
+      : mapped.done
+    : item.actionType
+      ? item.actionType.charAt(0).toUpperCase() + item.actionType.slice(1)
+      : 'Agent step';
+
+  const resultText = item.result?.trim();
+  const targetText = item.target?.trim();
+  if (normalized === 'done' || normalized === 'finish') return { title: baseLabel };
+  if (item.status === 'error') return { title: resultText || 'Step failed' };
+  if (resultText === 'Success' || /^e\d+$/.test(targetText || '')) return { title: baseLabel };
+
+  if (resultText && resultText !== targetText) {
+    return { title: resultText, subtitle: targetText || undefined };
+  }
+  if (targetText) {
+    return { title: `${baseLabel}: ${targetText}` };
+  }
+  return { title: baseLabel };
+};
+
+const getTerminalStatusMeta = (state: AgentExecutionState) => {
+  switch (state) {
+    case 'running':
+      return {
+        label: 'Running',
+        ariaLabel: 'Agent status: Running',
+        badgeClass: 'bg-violet-400/15 text-violet-300 border-violet-400/40',
+        icon: <Loader2 size={10} className="animate-spin text-violet-400" aria-hidden="true" />
+      };
+    case 'pausing':
+      return {
+        label: 'Pausing…',
+        ariaLabel: 'Agent status: Pausing',
+        badgeClass: 'bg-amber-950/60 text-amber-300 border-amber-500/40',
+        icon: <Loader2 size={10} className="animate-spin text-amber-400" aria-hidden="true" />
+      };
+    case 'paused':
+      return {
+        label: 'Paused',
+        ariaLabel: 'Agent status: Paused',
+        badgeClass: 'bg-amber-950/60 text-amber-300 border-amber-500/40',
+        icon: <Pause size={10} className="text-amber-400" aria-hidden="true" />
+      };
+    case 'stopping':
+      return {
+        label: 'Stopping…',
+        ariaLabel: 'Agent status: Stopping',
+        badgeClass: 'bg-red-950/60 text-red-300 border-red-500/40',
+        icon: <Loader2 size={10} className="animate-spin text-red-400" aria-hidden="true" />
+      };
+    case 'completed':
+      return {
+        label: 'Completed',
+        ariaLabel: 'Agent status: Completed',
+        badgeClass: 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40',
+        icon: <CheckCircle2 size={10} className="text-emerald-400" aria-hidden="true" />
+      };
+    case 'error':
+      return {
+        label: 'Failed',
+        ariaLabel: 'Agent status: Failed',
+        badgeClass: 'bg-red-950/60 text-red-300 border-red-500/40',
+        icon: <XCircle size={10} className="text-red-400" aria-hidden="true" />
+      };
+    default:
+      return {
+        label: 'Stopped',
+        ariaLabel: 'Agent status: Stopped',
+        badgeClass: 'bg-[#0d0e12] text-zinc-300 border-[#292a33]',
+        icon: <Square size={9} className="text-zinc-400" aria-hidden="true" />
+      };
+  }
+};
 
 interface SidePanelChatProps {
   messages: Message[];
@@ -57,68 +169,44 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
     setExpandedLogs(prev => ({ ...prev, [msgId]: !prev[msgId] }));
   };
 
-  const handleQuickChip = (text: string) => {
-    setInputValue(text);
-    onSendMessage(text);
-  };
+  const input = React.useRef<HTMLTextAreaElement>(null);
+  const busy = isGenerating || isAgentRunning;
+  const followLatest = React.useRef(true);
+  React.useEffect(() => {
+    if (followLatest.current || messages[messages.length - 1]?.role === 'user') {
+      messagesEndRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [messages, messagesEndRef]);
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-slate-200 select-none">
-      {/* Chat Messages Feed */}
-      <div className="flex-1 overflow-y-auto pr-1 space-y-4 mb-3 scrollbar-thin select-text">
+    <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-zinc-200">
+      <div
+        className="flex-1 overflow-y-auto min-h-0 mb-3 select-text space-y-4"
+        onScroll={({ currentTarget: feed }) => {
+          followLatest.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+        }}
+      >
         {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-4 p-4 text-center">
-            <div className="p-4 rounded-2xl bg-gradient-to-b from-purple-900/30 to-slate-900/60 border border-purple-800/40 shadow-xl">
-              <Bot size={36} className="text-purple-400 animate-pulse" />
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold text-white mb-1">Aria Intelligent Assistant</h3>
-              <p className="text-xs text-slate-400 max-w-[260px] leading-relaxed">
-                Ask a question, request page intelligence, or instruct me to navigate & perform tasks.
-              </p>
-            </div>
-
-            {/* Quick Action Suggestion Chips */}
-            <div className="grid grid-cols-2 gap-2 w-full max-w-[280px] pt-2">
-              <button
-                onClick={() => handleQuickChip('Summarize this page')}
-                className="flex items-center gap-2 p-2.5 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-xl text-[11px] font-medium text-slate-300 transition-all text-left group cursor-pointer"
-              >
-                <BookOpen size={14} className="text-blue-400 group-hover:scale-110 transition-transform" />
-                <span>Summarize Page</span>
-              </button>
-
-              <button
-                onClick={() => handleQuickChip('Extract key points from this page')}
-                className="flex items-center gap-2 p-2.5 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-xl text-[11px] font-medium text-slate-300 transition-all text-left group cursor-pointer"
-              >
-                <Zap size={14} className="text-amber-400 group-hover:scale-110 transition-transform" />
-                <span>Key Points</span>
-              </button>
-
-              <button
-                onClick={() => handleQuickChip('Translate this page to Spanish')}
-                className="flex items-center gap-2 p-2.5 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-xl text-[11px] font-medium text-slate-300 transition-all text-left group cursor-pointer"
-              >
-                <Globe size={14} className="text-emerald-400 group-hover:scale-110 transition-transform" />
-                <span>Translate</span>
-              </button>
-
-              <button
-                onClick={() => handleQuickChip('Search on this page and click login')}
-                className="flex items-center gap-2 p-2.5 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-xl text-[11px] font-medium text-slate-300 transition-all text-left group cursor-pointer"
-              >
-                <Sparkles size={14} className="text-purple-400 group-hover:scale-110 transition-transform" />
-                <span>Agent Task</span>
-              </button>
-
-              <button
-                onClick={() => handleQuickChip('Auto solve quiz / assessment')}
-                className="col-span-2 flex items-center justify-center gap-2 p-2.5 bg-gradient-to-r from-purple-950/80 to-indigo-950/80 hover:from-purple-900/90 hover:to-indigo-900/90 border border-purple-800/60 rounded-xl text-[11px] font-semibold text-purple-200 shadow-md transition-all text-center group cursor-pointer"
-              >
-                <GraduationCap size={15} className="text-pink-400 group-hover:scale-110 transition-transform" />
-                <span>Auto Solve Quiz / Test</span>
-              </button>
+          <div className="aria-welcome flex flex-col min-h-full justify-center items-center py-6 px-2">
+            <div className="aria-halo"><AriaMark size={48} /></div>
+            <h3 className="mt-4 text-xl tracking-tight font-semibold text-zinc-50">How can I help?</h3>
+            <p className="mt-1 mb-6 text-[13px] text-zinc-400">Ask about this page or start a task.</p>
+            <div className="flex flex-col gap-2 w-full max-w-[340px]">
+              {suggestions.map(({ icon: Icon, label, prompt }) => (
+                <button
+                  key={label}
+                  className="group flex items-center gap-3 text-[13px] font-medium px-4 py-3 text-zinc-200 rounded-xl bg-[#1b1c24] border border-[#2b2c36] hover:border-violet-400/50 hover:bg-[#22212f] transition-colors cursor-pointer"
+                  disabled={busy}
+                  onClick={() => {
+                    setInputValue(prompt);
+                    input.current?.focus();
+                  }}
+                >
+                  <Icon size={16} className="text-violet-300" />
+                  {label}
+                  <ArrowUpRight size={15} className="ml-auto text-zinc-500 group-hover:text-violet-300" />
+                </button>
+              ))}
             </div>
           </div>
         ) : (
@@ -129,10 +217,10 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
             if (isUser) {
               return (
                 <div key={msg.id} className="flex flex-col items-end">
-                  <div className="max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs shadow-md bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-br-none leading-relaxed">
+                  <div className="max-w-[88%] rounded-2xl rounded-br-sm px-3.5 py-2.5 text-sm bg-violet-500/15 border border-violet-400/30 text-zinc-100 shadow-sm leading-relaxed break-words">
                     {msg.content}
                   </div>
-                  <span className="text-[9px] text-slate-500 font-bold uppercase mt-1 px-1 tracking-tight">
+                  <span className="text-[9px] text-zinc-500 font-semibold uppercase mt-1 px-1 tracking-wider">
                     You
                   </span>
                 </div>
@@ -148,57 +236,53 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                 ? execution.executionState
                 : msg.agentData.executionState ?? 'idle';
               const pendingAction = isExecutionActive ? execution.pendingAction : null;
+              const statusMeta = getTerminalStatusMeta(effectiveState);
+              const hasTechnicalDetails = (logs && logs.length > 0) || (timeline && timeline.length > 0);
 
               return (
                 <div key={msg.id} className="flex flex-col items-start w-full">
-                  <div className="w-full rounded-2xl p-3.5 bg-[#0f172a] border border-purple-800/40 shadow-xl rounded-bl-none space-y-3">
+                  <div className="w-full rounded-2xl rounded-bl-sm p-3.5 bg-[#14151b] border border-[#292a33] shadow-lg space-y-3">
                     {/* Header Badge & Action Controls */}
-                    <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
-                      <div className="flex items-center gap-2">
-                        <div className="p-1 rounded-md bg-purple-950/60 border border-purple-700/40">
-                          <Bot size={14} className="text-purple-400" />
+                    <div className="flex items-center justify-between gap-2 border-b border-[#292a33] pb-2.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="p-1.5 rounded-lg bg-violet-400/10 border border-violet-400/25 shrink-0">
+                          <Bot size={14} className="text-violet-400" aria-hidden="true" />
                         </div>
-                        <span className="text-xs font-semibold text-purple-200">
+                        <span className="text-xs font-semibold text-zinc-100 truncate">
                           Browser Agent
                         </span>
-                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase tracking-wider ${
-                          effectiveState === 'running' ? 'bg-purple-950 text-purple-300 border border-purple-800/50 animate-pulse' :
-                          effectiveState === 'pausing' ? 'bg-amber-950 text-amber-300 border border-amber-800/50 animate-pulse' :
-                          effectiveState === 'paused' ? 'bg-amber-950 text-amber-300 border border-amber-800/50' :
-                          effectiveState === 'stopping' ? 'bg-red-950 text-red-300 border border-red-800/50 animate-pulse' :
-                          effectiveState === 'completed' ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/50' :
-                          effectiveState === 'error' ? 'bg-red-950 text-red-300 border border-red-800/50' :
-                          'bg-slate-800 text-slate-400'
-                        }`}>
-                          {effectiveState === 'running' ? 'Executing' :
-                           effectiveState === 'pausing' ? 'Pausing...' :
-                           effectiveState === 'paused' ? 'Paused' :
-                           effectiveState === 'stopping' ? 'Stopping...' :
-                           effectiveState === 'completed' ? 'Completed' :
-                           effectiveState === 'error' ? 'Error' :
-                           'Stopped'}
+                        <span
+                          role="status"
+                          aria-live="polite"
+                          aria-label={statusMeta.ariaLabel}
+                          className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${statusMeta.badgeClass}`}
+                        >
+                          {statusMeta.icon}
+                          <span>{statusMeta.label}</span>
                         </span>
                       </div>
 
                       {/* Interactive Controls */}
                       {isExecutionActive && (
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 shrink-0">
                           {/* Running: Show Pause and Stop */}
                           {effectiveState === 'running' && (
                             <>
                               <button
                                 onClick={() => pause()}
-                                className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 transition-all cursor-pointer"
+                                className="p-1.5 rounded-lg bg-[#0d0e12] hover:bg-[#1c1d26] text-amber-400 border border-[#292a33] transition-colors cursor-pointer"
                                 title="Pause Task"
+                                aria-label="Pause Task"
                               >
-                                <Pause size={11} fill="currentColor" />
+                                <Pause size={11} fill="currentColor" aria-hidden="true" />
                               </button>
                               <button
                                 onClick={() => stop()}
-                                className="p-1 rounded bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
+                                className="p-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/30 transition-colors cursor-pointer"
                                 title="Stop Task"
+                                aria-label="Stop Task"
                               >
-                                <StopCircle size={11} fill="currentColor" />
+                                <StopCircle size={11} fill="currentColor" aria-hidden="true" />
                               </button>
                             </>
                           )}
@@ -208,17 +292,19 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                             <>
                               <button
                                 disabled
-                                className="p-1 rounded bg-slate-800/60 text-amber-400/50 border border-slate-700/50 cursor-not-allowed"
+                                className="p-1.5 rounded-lg bg-[#0d0e12] text-amber-400/60 border border-[#292a33] cursor-not-allowed"
                                 title="Pausing at safe point..."
+                                aria-label="Pausing at safe point"
                               >
-                                <RefreshCw size={11} className="animate-spin text-amber-400" />
+                                <RefreshCw size={11} className="animate-spin text-amber-400" aria-hidden="true" />
                               </button>
                               <button
                                 onClick={() => stop()}
-                                className="p-1 rounded bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
+                                className="p-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/30 transition-colors cursor-pointer"
                                 title="Stop Task"
+                                aria-label="Stop Task"
                               >
-                                <StopCircle size={11} fill="currentColor" />
+                                <StopCircle size={11} fill="currentColor" aria-hidden="true" />
                               </button>
                             </>
                           )}
@@ -228,27 +314,33 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                             <>
                               <button
                                 onClick={() => resume()}
-                                className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
+                                className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold transition-colors cursor-pointer"
                                 title="Resume Task"
+                                aria-label="Resume Task"
                               >
-                                <Play size={10} fill="currentColor" />
+                                <Play size={10} fill="currentColor" aria-hidden="true" />
                                 <span>Resume</span>
                               </button>
                               <button
                                 onClick={() => stop()}
-                                className="p-1 rounded bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
+                                className="p-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/30 transition-colors cursor-pointer"
                                 title="Stop Task"
+                                aria-label="Stop Task"
                               >
-                                <StopCircle size={11} fill="currentColor" />
+                                <StopCircle size={11} fill="currentColor" aria-hidden="true" />
                               </button>
                             </>
                           )}
 
                           {/* Stopping: Disable conflicting controls and show clear status */}
                           {effectiveState === 'stopping' && (
-                            <div className="flex items-center gap-1 text-[10px] font-bold text-red-400 bg-red-950/60 border border-red-800/50 px-2 py-0.5 rounded">
-                              <RefreshCw size={9} className="animate-spin text-red-400" />
-                              <span>Stopping...</span>
+                            <div
+                              role="status"
+                              aria-live="polite"
+                              className="flex items-center gap-1 text-[10px] font-semibold text-red-300 bg-red-950/60 border border-red-500/30 px-2 py-1 rounded-lg"
+                            >
+                              <RefreshCw size={10} className="animate-spin text-red-400" aria-hidden="true" />
+                              <span>Stopping…</span>
                             </div>
                           )}
                         </div>
@@ -257,17 +349,23 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
 
                     {/* Pending Action Display */}
                     {pendingAction && isExecutionActive && (
-                      <div className="flex items-center gap-1.5 text-[10px] text-amber-300 bg-amber-950/40 border border-amber-800/40 px-2.5 py-1 rounded-lg font-mono">
-                        <span className="font-bold uppercase tracking-wider text-[8px] text-amber-400">Action:</span>
+                      <div className="flex items-center gap-2 text-[11px] text-amber-200 bg-amber-950/30 border border-amber-500/30 px-2.5 py-1.5 rounded-xl">
+                        <span className="font-semibold uppercase tracking-wider text-[9px] text-amber-400 shrink-0">
+                          Next
+                        </span>
                         <span className="truncate">{pendingAction}</span>
                       </div>
                     )}
 
                     {/* Consequential Action Confirmation Prompt */}
                     {confirmationMessage && isExecutionActive && (
-                      <div className="bg-amber-950/70 border border-amber-600/70 rounded-xl p-3 flex flex-col gap-2 text-xs shadow-lg">
-                        <div className="flex items-center gap-1.5 text-amber-300 font-bold uppercase text-[10px] tracking-wider">
-                          <AlertCircle size={14} className="text-amber-400" />
+                      <div
+                        role="alertdialog"
+                        aria-label="Confirmation required"
+                        className="bg-amber-950/50 border border-amber-500/50 rounded-xl p-3 flex flex-col gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-1.5 text-amber-300 font-semibold uppercase text-[10px] tracking-wider">
+                          <AlertCircle size={14} className="text-amber-400" aria-hidden="true" />
                           <span>Confirmation Required</span>
                         </div>
                         <p className="text-amber-100 text-[11px] leading-relaxed">
@@ -276,13 +374,13 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             onClick={() => respondConfirmation(true)}
-                            className="flex-1 bg-amber-600 hover:bg-amber-500 text-white font-bold py-1.5 rounded-lg text-[10px] uppercase tracking-wider transition-all cursor-pointer shadow-md"
+                            className="flex-1 bg-amber-600 hover:bg-amber-500 text-white font-semibold py-1.5 rounded-lg text-[10px] uppercase tracking-wider transition-colors cursor-pointer"
                           >
                             Proceed
                           </button>
                           <button
                             onClick={() => respondConfirmation(false)}
-                            className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-1.5 rounded-lg text-[10px] uppercase tracking-wider transition-all cursor-pointer border border-slate-700"
+                            className="flex-1 bg-[#0d0e12] hover:bg-[#1c1d26] text-zinc-200 font-semibold py-1.5 rounded-lg text-[10px] uppercase tracking-wider transition-colors cursor-pointer border border-[#292a33]"
                           >
                             Cancel Action
                           </button>
@@ -291,85 +389,146 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                     )}
 
                     {/* Goal */}
-                    <div className="text-xs text-slate-200 font-medium bg-slate-950/50 p-2 rounded-lg border border-slate-800/60">
-                      <span className="text-slate-500 font-mono text-[10px] uppercase block mb-0.5">Task Goal</span>
-                      {goal}
+                    <div className="text-xs text-zinc-200 bg-[#0d0e12] px-3 py-2 rounded-xl border border-[#292a33]">
+                      <span className="text-zinc-500 text-[10px] font-semibold uppercase tracking-wider block mb-0.5">
+                        Goal
+                      </span>
+                      <span className="leading-relaxed break-words">{goal}</span>
                     </div>
 
                     {/* Live Status */}
                     {status && (
-                      <div className="flex items-center gap-2 text-[11px] text-slate-300">
-                        {isExecutionActive && effectiveState === 'running' && <RefreshCw size={12} className="animate-spin text-purple-400" />}
-                        <span className="font-mono text-purple-300 truncate">{status}</span>
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="flex items-center gap-2 text-[11px] text-zinc-300 px-0.5"
+                      >
+                        {isExecutionActive && effectiveState === 'running' && (
+                          <RefreshCw size={12} className="animate-spin text-violet-400 shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="text-violet-300 truncate">{status}</span>
                         {currentStep > 0 && (
-                          <span className="ml-auto text-[9px] font-mono text-slate-500 bg-slate-800 px-1.5 py-0.5 rounded">
+                          <span className="ml-auto text-[10px] text-zinc-400 bg-[#0d0e12] border border-[#292a33] px-2 py-0.5 rounded-full shrink-0">
                             Step {currentStep}
                           </span>
                         )}
                       </div>
                     )}
 
-                    {/* Timeline Feed */}
+                    {/* Human-Readable Progress Steps */}
                     {timeline && timeline.length > 0 && (
-                      <div className="space-y-2 border-t border-slate-800/60 pt-2 max-h-44 overflow-y-auto scrollbar-thin">
-                        {timeline.map((item) => (
-                          <div key={item.id} className="flex items-start gap-2 text-[10px] bg-slate-950/30 p-2 rounded-lg border border-slate-900">
-                            <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold font-mono uppercase tracking-wider ${
-                              item.actionType === 'click' ? 'bg-purple-950 text-purple-300 border border-purple-800/40' :
-                              item.actionType === 'type' ? 'bg-blue-950 text-blue-300 border border-blue-800/40' :
-                              item.actionType === 'navigate' ? 'bg-sky-950 text-sky-300 border border-sky-800/40' :
-                              item.actionType === 'done' ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/40' :
-                              'bg-slate-800 text-slate-300'
-                            }`}>
-                              {item.actionType}
-                            </span>
-                            <span className="text-slate-300 font-mono flex-1 truncate">
-                              {item.target || item.result}
-                            </span>
-                            <span className={`w-1.5 h-1.5 rounded-full mt-1 ${
-                              item.status === 'success' ? 'bg-emerald-500' :
-                              item.status === 'error' ? 'bg-red-500' : 'bg-amber-500 animate-ping'
-                            }`} />
-                          </div>
-                        ))}
-                      </div>
+                      <ol
+                        aria-label="Agent progress steps"
+                        className="space-y-1.5 border-t border-[#292a33] pt-2.5 max-h-48 overflow-y-auto scrollbar-thin"
+                      >
+                        {timeline.map((item, stepIdx) => {
+                          const { title, subtitle } = formatHumanStep(item);
+                          return (
+                            <li
+                              key={item.id}
+                              className="flex items-start gap-2 text-[11px] bg-[#0d0e12] px-2.5 py-2 rounded-xl border border-[#292a33]"
+                            >
+                              <span className="mt-0.5 shrink-0" aria-hidden="true">
+                                {item.status === 'success' ? (
+                                  <CheckCircle2 size={13} className="text-emerald-400" />
+                                ) : item.status === 'error' ? (
+                                  <XCircle size={13} className="text-red-400" />
+                                ) : item.status === 'pending' ? (
+                                  <Loader2 size={13} className="text-violet-400 animate-spin" />
+                                ) : (
+                                  <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#14151b] border border-[#292a33] text-[9px] text-zinc-400">
+                                    {stepIdx + 1}
+                                  </span>
+                                )}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-zinc-200 leading-snug break-words">{title}</div>
+                                {subtitle && (
+                                  <div className="text-[10px] text-zinc-500 truncate mt-0.5" title={subtitle}>
+                                    {subtitle}
+                                  </div>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ol>
                     )}
 
-                    {/* Final Result Card */}
+                    {/* Final Result Card (Safe Markdown + Tables) */}
                     {result && (
-                      <div className={`p-2.5 rounded-xl border text-xs ${
-                        effectiveState === 'completed' ? 'bg-emerald-950/40 border-emerald-700/50 text-emerald-200' :
-                        effectiveState === 'error' ? 'bg-red-950/40 border-red-700/50 text-red-200' :
-                        'bg-slate-950/40 border-slate-700 text-slate-300'
-                      }`}>
-                        <div className="font-semibold text-[10px] uppercase mb-0.5 tracking-wider">Final Result</div>
-                        <div className="leading-relaxed">{result}</div>
+                      <div
+                        className={`p-3 rounded-xl border ${
+                          effectiveState === 'completed'
+                            ? 'bg-emerald-950/25 border-emerald-500/30'
+                            : effectiveState === 'error'
+                              ? 'bg-red-950/25 border-red-500/30'
+                              : 'bg-[#0d0e12] border-[#292a33]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-semibold text-[10px] uppercase tracking-wider mb-1.5 text-zinc-300">
+                          {effectiveState === 'completed' && (
+                            <CheckCircle2 size={12} className="text-emerald-400" aria-hidden="true" />
+                          )}
+                          {effectiveState === 'error' && (
+                            <XCircle size={12} className="text-red-400" aria-hidden="true" />
+                          )}
+                          <span>Result</span>
+                        </div>
+                        <SafeMarkdown content={result} />
                       </div>
                     )}
 
-                    {/* Technical Logs Accordion */}
-                    {logs && logs.length > 0 && (
-                      <div className="border-t border-slate-800/60 pt-2">
+                    {/* Collapsible Technical Details */}
+                    {hasTechnicalDetails && (
+                      <div className="border-t border-[#292a33] pt-2">
                         <button
+                          type="button"
                           onClick={() => toggleLogs(msg.id)}
-                          className="flex items-center gap-1 text-[10px] text-slate-500 hover:text-slate-300 font-mono transition-colors"
+                          aria-expanded={showLogs}
+                          aria-controls={`tech-details-${msg.id}`}
+                          className="flex items-center gap-1.5 text-[10px] text-zinc-400 hover:text-violet-300 font-medium transition-colors cursor-pointer"
                         >
-                          <Terminal size={10} />
-                          <span>{showLogs ? 'Hide Technical Logs' : `Show Technical Logs (${logs.length})`}</span>
-                          {showLogs ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+                          <Terminal size={11} aria-hidden="true" />
+                          <span>
+                            {showLogs
+                              ? 'Hide technical details'
+                              : `Technical details${logs && logs.length > 0 ? ` (${logs.length})` : ''}`}
+                          </span>
+                          {showLogs ? <ChevronUp size={11} aria-hidden="true" /> : <ChevronDown size={11} aria-hidden="true" />}
                         </button>
                         {showLogs && (
-                          <div className="mt-2 p-2 bg-slate-950 rounded-lg text-[9px] font-mono text-slate-400 max-h-32 overflow-y-auto space-y-1 border border-slate-900">
-                            {logs.map((log, i) => (
-                              <div key={i} className="border-b border-slate-900/50 pb-0.5">{log}</div>
-                            ))}
+                          <div
+                            id={`tech-details-${msg.id}`}
+                            className="mt-2 p-2.5 bg-[#0d0e12] rounded-xl text-[10px] font-mono text-zinc-400 max-h-40 overflow-y-auto space-y-1.5 border border-[#292a33]"
+                          >
+                            {timeline && timeline.length > 0 && (
+                              <div className="space-y-1 pb-1.5 border-b border-[#292a33]">
+                                {timeline.map((item) => (
+                                  <div key={`tech-${item.id}`} className="flex items-baseline gap-1.5 break-all">
+                                    <span className="text-zinc-600 shrink-0">{item.timestamp}</span>
+                                    <span className="text-violet-400 uppercase shrink-0">[{item.actionType}]</span>
+                                    <span className="text-zinc-300">{item.target || item.result}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {logs && logs.length > 0 && (
+                              <div className="space-y-1">
+                                {logs.map((log, i) => (
+                                  <div key={i} className="border-b border-[#292a33]/50 last:border-b-0 pb-0.5 break-words">
+                                    {log}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
                     )}
                   </div>
 
-                  <span className="text-[9px] text-slate-500 font-mono mt-1 px-1 uppercase tracking-tight">
+                  <span className="text-[9px] text-zinc-500 font-mono mt-1 px-1 uppercase tracking-tight">
                     {msg.model || 'Agent'}
                   </span>
                 </div>
@@ -379,73 +538,73 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
             // Standard Markdown / Intelligence Assistant Response
             return (
               <div key={msg.id} className="flex flex-col items-start max-w-[95%]">
-                <div className="rounded-2xl px-3.5 py-2.5 text-xs shadow-md bg-[#1e293b] text-slate-200 rounded-bl-none border border-slate-800/80 leading-relaxed">
-                  <div 
-                    className="prose prose-invert prose-xs max-w-none break-words leading-relaxed"
-                    dangerouslySetInnerHTML={{ __html: marked.parse(msg.content || '...') }}
-                  />
+                <div className="rounded-2xl rounded-bl-sm px-3.5 py-2.5 bg-[#14151b] text-zinc-200 border border-[#292a33] shadow-sm leading-relaxed">
+                  <SafeMarkdown content={msg.content || '...'} />
                 </div>
                 <div className="flex items-center gap-2 mt-1 px-1">
-                  <span className="text-[9px] text-slate-500 font-mono uppercase tracking-tight">
+                  <span className="text-[9px] text-zinc-500 font-mono uppercase tracking-tight">
                     {msg.model || 'Aria AI'}
                   </span>
                   <button
+                    type="button"
                     onClick={() => onCopyMessage(msg.content, msg.id)}
-                    className="text-slate-600 hover:text-slate-400 transition-colors cursor-pointer"
+                    aria-label={copiedId === msg.id ? 'Copied message' : 'Copy message'}
+                    title={copiedId === msg.id ? 'Copied' : 'Copy'}
+                    className="text-zinc-500 hover:text-violet-400 transition-colors cursor-pointer"
                   >
-                    {copiedId === msg.id ? <Check size={10} className="text-emerald-500" /> : <Copy size={10} />}
+                    {copiedId === msg.id ? (
+                      <Check size={11} className="text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <Copy size={11} aria-hidden="true" />
+                    )}
                   </button>
                 </div>
               </div>
             );
           })
         )}
-        <div ref={messagesEndRef} />
+        {messages.length > 0 && <div ref={messagesEndRef} />}
       </div>
 
-      {/* Single Unified Chat Input */}
-      <div className="relative pt-1">
-        <div className="relative flex items-center bg-[#0f172a] border border-slate-800 rounded-2xl focus-within:border-purple-600 focus-within:ring-2 focus-within:ring-purple-600/20 transition-all shadow-xl">
-          <textarea
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                onSendMessage();
-              }
-            }}
-            placeholder="Ask anything or state a goal (e.g., 'Summarize page' or 'Click search')..."
-            className="w-full bg-transparent px-3.5 py-3 pr-12 text-xs text-slate-100 placeholder-slate-500 focus:outline-none resize-none min-h-[44px] max-h-32 scrollbar-none"
-            rows={1}
-          />
+      <div className="shrink-0 rounded-2xl border border-[#343540] bg-[#1b1c24] p-2 focus-within:border-violet-400/70 transition-colors">
+        <textarea
+          ref={input}
+          aria-label="Message Aria"
+          value={inputValue}
+          onChange={event => setInputValue(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (!busy && inputValue.trim()) void onSendMessage();
+            }
+          }}
+          placeholder="Ask Aria anything…"
+          className="block w-full px-2 py-1.5 text-sm text-zinc-100 placeholder-zinc-400 outline-none resize-none max-h-36 [field-sizing:content] min-h-12"
+          rows={2}
+        />
+        <div className="flex items-center gap-1">
+          <button
+            className="flex items-center gap-2 min-w-0 text-xs text-zinc-400 hover:text-violet-200 px-2 cursor-pointer"
+            onClick={() => window.dispatchEvent(new CustomEvent('aria-open-settings'))}
+            title="Configure AI model"
+          >
+            <SlidersHorizontal size={14} className="shrink-0" />
+            <span className="truncate">{providerName}</span>
+          </button>
+          <div className="flex-1" />
+          {messages.length > 0 && (
+            <button title="Clear chat" disabled={busy} className="icon-button" onClick={onClearHistory}>
+              <Trash2 size={15} />
+            </button>
+          )}
           <button
             onClick={() => onSendMessage()}
-            disabled={!inputValue.trim() || isGenerating || isAgentRunning}
-            className={`absolute right-2.5 bottom-2.5 p-2 rounded-xl transition-all cursor-pointer ${
-              inputValue.trim() && !isGenerating && !isAgentRunning
-                ? 'bg-purple-600 text-white hover:bg-purple-500 shadow-lg shadow-purple-900/30'
-                : 'bg-slate-800/60 text-slate-600 cursor-not-allowed'
-            }`}
+            disabled={!inputValue.trim() || busy}
+            aria-label="Send message"
+            className="rounded-full p-2 bg-violet-500 hover:bg-violet-400 disabled:bg-[#383846] text-white disabled:text-zinc-400 cursor-pointer disabled:cursor-default"
           >
-            {isGenerating || isAgentRunning ? (
-              <RefreshCw size={14} className="animate-spin text-purple-300" />
-            ) : (
-              <Send size={14} />
-            )}
+            {busy ? <RefreshCw size={17} className="animate-spin" /> : <ArrowUp size={17} />}
           </button>
-        </div>
-
-        <div className="flex items-center justify-between mt-2 px-1 text-[10px]">
-          <button
-            onClick={onClearHistory}
-            className="text-slate-500 hover:text-red-400 font-semibold uppercase tracking-wider transition-colors cursor-pointer"
-          >
-            Clear Chat
-          </button>
-          <span className="text-slate-500 font-mono">
-            {providerName}
-          </span>
         </div>
       </div>
     </div>

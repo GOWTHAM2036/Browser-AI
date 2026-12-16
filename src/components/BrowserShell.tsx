@@ -1,6 +1,7 @@
 import { syncTabLayout } from '../services/tabLayout';
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { useBrowserStore } from '../store/browserStore';
+import { AriaMark } from './AriaMark';
 import { TabBar } from './TabBar';
 import { Omnibox } from './Omnibox';
 import { SidePanel } from './SidePanel';
@@ -26,6 +27,7 @@ export const BrowserShell: React.FC = () => {
     setSidebarOpen,
     setReaderModeActive,
     setSettingsOpen,
+    navigateActiveTab,
     reloadActiveTab,
     goBackActiveTab,
     goForwardActiveTab,
@@ -65,7 +67,7 @@ export const BrowserShell: React.FC = () => {
         if (activeTabId) await closeTab(activeTabId);
       } else if (isMeta && e.key.toLowerCase() === 'l') {
         e.preventDefault();
-        const inputEl = document.querySelector('input[placeholder*="Search or type URL"]') as HTMLInputElement;
+        const inputEl = document.getElementById('aria-address') as HTMLInputElement;
         inputEl?.focus();
         inputEl?.select();
       } else if (isMeta && e.key.toLowerCase() === 'r') {
@@ -189,13 +191,12 @@ export const BrowserShell: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-full w-full bg-[#0b0f19] select-none text-slate-200">
+    <div className="flex flex-col h-full w-full bg-[#0d0e12] select-none text-slate-200">
       {/* Titlebar with Tab Bar & Window Controls */}
-      <div className="flex items-center justify-between bg-[#0f172a] h-9 select-none relative">
-        {/* Left Side: Sparkles / Logo */}
-        <div className="flex items-center gap-1.5 pl-3 pr-2 text-[#3b82f6]">
-          <Sparkles size={14} className="animate-pulse" />
-          <span className="text-xs font-black tracking-wider text-white">ARIA</span>
+      <div className="flex items-center justify-between bg-[#0d0e12] h-10 shrink-0 select-none relative">
+        <div data-tauri-drag-region className="flex items-center gap-2 px-4 font-semibold tracking-tight text-white">
+          <AriaMark size={21} />
+          <span className="max-sm:hidden">Aria</span>
         </div>
 
         {/* Dynamic Tab Bar occupies the center */}
@@ -230,40 +231,40 @@ export const BrowserShell: React.FC = () => {
       </div>
 
       {/* Navigation Toolbar */}
-      <div className="flex items-center px-4 py-1.5 bg-[#1e293b] border-b border-slate-800 gap-1 select-none">
+      <div className="aria-toolbar flex items-center px-3 h-12 shrink-0 border-b border-[#292a33] gap-1 select-none">
         <button
           onClick={goBackActiveTab}
           disabled={!activeTab?.canGoBack || isAgentRunning}
-          className="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-slate-200 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-all cursor-pointer"
+          className="icon-button"
           title={isAgentRunning ? "Navigation locked while agent is running. Pause agent to navigate." : "Back"}
         >
-          <ArrowLeft size={13} />
+          <ArrowLeft size={17} />
         </button>
         <button
           onClick={goForwardActiveTab}
           disabled={!activeTab?.canGoForward || isAgentRunning}
-          className="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-slate-200 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-all cursor-pointer"
+          className="icon-button"
           title={isAgentRunning ? "Navigation locked while agent is running. Pause agent to navigate." : "Forward"}
         >
-          <ArrowRight size={13} />
+          <ArrowRight size={17} />
         </button>
         <button
           onClick={reloadActiveTab}
           disabled={isAgentRunning}
-          className={`p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-slate-200 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-all cursor-pointer ${
-            activeTab?.loading ? 'animate-spin text-[#3b82f6]' : ''
+          className={`icon-button ${
+            activeTab?.loading ? 'animate-spin text-violet-300' : ''
           }`}
           title={isAgentRunning ? "Navigation locked while agent is running. Pause agent to reload." : "Reload"}
         >
-          <RotateCw size={12} />
+          <RotateCw size={17} />
         </button>
         <button
-          onClick={() => updateTab(activeTabId!, { url: settings.homepage })}
+          onClick={() => navigateActiveTab(settings.homepage)}
           disabled={isAgentRunning}
-          className="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-slate-200 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-all cursor-pointer"
+          className="icon-button"
           title={isAgentRunning ? "Navigation locked while agent is running. Pause agent to navigate." : "Home"}
         >
-          <Home size={13} />
+          <Home size={17} />
         </button>
 
         {/* Omnibox URL input */}
@@ -271,7 +272,7 @@ export const BrowserShell: React.FC = () => {
 
         {/* Persistent Agent Execution Control Pill */}
         {isAgentActive && (
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900 border border-slate-700/80 shadow-md">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#1b1d25] border border-[#343542] shadow-md">
             <div className="flex items-center gap-1.5 pr-1.5 border-r border-slate-800">
               <span className={`w-2 h-2 rounded-full ${
                 executionState === 'running' ? 'bg-purple-500 animate-ping' :
@@ -289,7 +290,7 @@ export const BrowserShell: React.FC = () => {
 
             {/* Pending action status */}
             {pendingAction && (
-              <span className="text-[10px] text-slate-300 font-mono truncate max-w-[130px]" title={pendingAction}>
+              <span className="hidden lg:block text-xs text-zinc-300 truncate max-w-[150px]" title={pendingAction}>
                 {pendingAction}
               </span>
             )}
@@ -368,35 +369,33 @@ export const BrowserShell: React.FC = () => {
         <div className="flex items-center gap-1">
           <button
             onClick={() => setReaderModeActive(!readerModeActive)}
-            className={`p-1.5 rounded-lg hover:bg-slate-700 transition-all cursor-pointer ${
-              readerModeActive ? 'text-[#3b82f6] bg-slate-800' : 'text-slate-400 hover:text-slate-200'
+            className={`icon-button ${
+              readerModeActive ? 'text-violet-300 bg-slate-800' : 'text-slate-400 hover:text-slate-200'
             }`}
             title="Reader Mode"
           >
-            <BookOpen size={13} />
+            <BookOpen size={17} />
           </button>
           <button
-            onClick={() => {
-              console.log("[Toolbar] AI Panel clicked! Current state sidebarOpen:", sidebarOpen);
-              setSidebarOpen(!sidebarOpen);
-            }}
-            className={`p-1.5 rounded-lg hover:bg-slate-700 transition-all cursor-pointer ${
-              sidebarOpen ? 'text-purple-400 bg-slate-800' : 'text-slate-400 hover:text-slate-200'
-            }`}
-            title="AI Panel (Ctrl+Shift+A)"
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+            aria-pressed={sidebarOpen}
+            aria-label="Ask Aria"
+            title="Ask Aria (Ctrl+Shift+A)"
+            className="ask-aria"
           >
-            <Sparkles size={13} />
+            <Sparkles size={16} />
+            <span className="max-sm:hidden">Ask Aria</span>
           </button>
           <button
             onClick={() => {
               setSettingsOpen(!settingsOpen);
             }}
-            className={`p-1.5 rounded-lg hover:bg-slate-700 transition-all cursor-pointer ${
-              settingsOpen ? 'text-[#3b82f6] bg-slate-800' : 'text-slate-400 hover:text-slate-200'
+            className={`icon-button ${
+              settingsOpen ? 'text-violet-300 bg-slate-800' : 'text-slate-400 hover:text-slate-200'
             }`}
             title="Settings"
           >
-            <SettingsIcon size={13} />
+            <SettingsIcon size={17} />
           </button>
         </div>
       </div>

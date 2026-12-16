@@ -1250,3 +1250,36 @@ test('sidebar layout hides leaked native views and only shows the latest tab ins
   assert.equal(calls.length, 3);
   assert.ok(calls.every(c => c.x < 0));
 });
+
+test('completed Aria cards render tables and safe links without active controls', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { createElement } = await import('react');
+  const outfile = join(outDir, 'sidebar.mjs');
+  await esbuild.build({
+    entryPoints: ['src/components/sidepanel/SidePanelChat.tsx'],
+    bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile,
+    plugins: [{
+      name: 'mock-browser-store',
+      setup(build) {
+        build.onResolve({ filter: /store\/browserStore$/ }, () => ({ path: 'browser', namespace: 'stub' }));
+        build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const useBrowserStore = {};' }));
+      },
+    }],
+  });
+  const { SidePanelChat } = await import(pathToFileURL(outfile).href);
+  const result = [
+    '| Site | Price |', '| --- | --- |', '| [Store](https://example.org/) | ₹500 |',
+    '', '[unsafe](javascript:alert(1))', '', '<script>alert(1)</script>',
+  ].join('\n');
+  const html = renderToStaticMarkup(createElement(SidePanelChat, {
+    inputValue: '', providerName: 'Demo', messages: [{
+      id: 'done', role: 'assistant', messageType: 'agent',
+      agentData: { executionState: 'completed', status: 'Completed', goal: 'Compare', result, logs: ['internal trace'], timeline: [] },
+    }],
+  }));
+  assert.match(html, /Agent status: Completed/);
+  assert.match(html, /<table>/);
+  assert.match(html, /href="https:\/\/example.org\/"/);
+  assert.match(html, /₹500/);
+  assert.doesNotMatch(html, /javascript:|<script|internal trace|Pause agent|Stop agent/i);
+});
