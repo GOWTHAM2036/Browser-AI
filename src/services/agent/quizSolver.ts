@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getActiveProvider } from '../ai';
 import { BrowserSettings } from '../../types';
 import { observationScript } from './observer';
+import { delay, readModelResponse, runTask, TaskResult } from './runTask';
 import { globalAgentStateMachine } from './executionStateMachine';
 import { lockWebviewInteraction, releaseWebviewInteractionLock } from './agentLoop';
 
@@ -18,6 +19,7 @@ export interface QuizQuestionData {
 }
 
 export interface QuizSolverCallbacks {
+  msgId?: string;
   onStatusUpdate: (status: string, currentStep: number) => void;
   onTimelineUpdate: (item: {
     id: string;
@@ -28,15 +30,12 @@ export interface QuizSolverCallbacks {
     status: 'pending' | 'success' | 'error' | 'info';
   }) => void;
   onLog: (log: string) => void;
-  onFinish: (result: string, success: boolean) => void;
-  isCancelled: () => boolean;
-  isPaused: () => boolean;
+  onFinish: (result: string, success: boolean, stopped?: boolean) => void;
+  isCancelled?: () => boolean;
+  isPaused?: () => boolean;
 }
 
-let activeQuizRunId: string | null = null;
-
 export function cancelActiveQuizRun(): void {
-  activeQuizRunId = null;
   globalAgentStateMachine.requestStop();
 }
 
@@ -505,13 +504,20 @@ function parseObservationToQuizData(obs: { url?: string; title?: string; text?: 
 }
 
 /** Observer helper to get current quiz question state from webview */
-export async function observeQuizPage(tabId: string): Promise<QuizQuestionData> {
+export async function observeQuizPage(tabId: string, signal?: AbortSignal): Promise<QuizQuestionData> {
   return new Promise(async (resolve, reject) => {
     const eventName = `page-content-tab-${tabId}`;
     let unlisten: (() => void) | null = null;
     let settled = false;
 
+    const onAbort = () => {
+      settled = true;
+      cleanup();
+      reject(signal?.reason);
+    };
+
     const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
       if (unlisten) {
         unlisten();
         unlisten = null;
@@ -602,6 +608,8 @@ export async function observeQuizPage(tabId: string): Promise<QuizQuestionData> 
     }, 4000);
 
     try {
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener('abort', onAbort, { once: true });
       unlisten = await listen<string>(eventName, (event) => {
         const raw = String(event.payload || '');
         if (raw.startsWith('QUIZ_SNAPSHOT:')) {
@@ -633,6 +641,7 @@ export async function observeQuizPage(tabId: string): Promise<QuizQuestionData> 
         }
       });
 
+      if (settled) return unlisten();
       await invoke('eval_tab_webview', {
         webviewLabel: `tab-${tabId}`,
         js: quizExtractScript
@@ -926,7 +935,8 @@ export async function skipCurrentQuestion(tabId: string): Promise<boolean> {
 /** Solves question using active AI provider with specialized aptitude & logical reasoning instructions */
 export async function solveQuestionWithAI(
   question: QuizQuestionData,
-  settings: BrowserSettings
+  settings: BrowserSettings,
+  signal?: AbortSignal
 ): Promise<string> {
   if (!question.options || question.options.length === 0) {
     return '';
@@ -958,16 +968,14 @@ ${optionsList}
 
 Select the exact correct option text from the list above.`;
 
-  let responseText = '';
-  for await (const chunk of provider.chat(
+  const stream = provider.chat(
     [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ],
-    { model: settings.aiModel }
-  )) {
-    responseText += chunk;
-  }
+    { model: settings.aiModel, signal }
+  );
+  const responseText = await readModelResponse(stream, signal);
 
   // Extract JSON answer
   try {
@@ -1015,83 +1023,82 @@ export async function runAutoQuizSolver(
   settings: BrowserSettings,
   callbacks: QuizSolverCallbacks
 ): Promise<void> {
-  const runId = 'quiz_run_' + Date.now();
-  activeQuizRunId = runId;
+  return runTask(tabId, 'Auto Solve Assessment', callbacks, signal =>
+    executeQuiz(tabId, settings, callbacks, signal)
+  );
+}
 
-  // Centralized state machine start check (prevents duplicate runs)
-  if (!globalAgentStateMachine.startRun(runId, '', tabId, 'Auto Solve Assessment')) {
-    callbacks.onLog('[QUIZ_SOLVER] Run prevented: another agent run is active or stopping.');
-    callbacks.onFinish('Duplicate run prevented', false);
-    return;
-  }
-
-  // Lock user interaction on active webview while quiz solver is running
-  await lockWebviewInteraction(tabId);
-
-  callbacks.onLog('[QUIZ_SOLVER] Starting Automated Assessment Solver...');
-  callbacks.onStatusUpdate('Initializing Assessment Auto-Solver...', 0);
-
-  // Pre-emptively disarm any 'beforeunload' traps on the page to prevent "Leave site?" prompts during IPC
+async function executeQuiz(
+  tabId: string,
+  settings: BrowserSettings,
+  callbacks: QuizSolverCallbacks,
+  signal: AbortSignal
+): Promise<TaskResult> {
   try {
-    await invoke('eval_tab_webview', {
-      webviewLabel: `tab-${tabId}`,
-      js: `
-        (function() {
-          try {
-            var origAEL = EventTarget.prototype.addEventListener;
-            EventTarget.prototype.addEventListener = function(type, listener, options) {
-              if (type === 'beforeunload') return;
-              return origAEL.apply(this, arguments);
-            };
-            window.onbeforeunload = null;
-            document.onbeforeunload = null;
-            if (document.body) document.body.onbeforeunload = null;
+    // Lock user interaction on active webview while quiz solver is running
+    await lockWebviewInteraction(tabId);
+
+    callbacks.onLog('[QUIZ_SOLVER] Starting Automated Assessment Solver...');
+    callbacks.onStatusUpdate('Initializing Assessment Auto-Solver...', 0);
+
+    // Pre-emptively disarm any 'beforeunload' traps on the page to prevent "Leave site?" prompts during IPC
+    try {
+      await invoke('eval_tab_webview', {
+        webviewLabel: `tab-${tabId}`,
+        js: `
+          (function() {
             try {
-              Object.defineProperty(window, 'onbeforeunload', {
-                get: function() { return null; },
-                set: function() {},
-                configurable: true
-              });
-            } catch(e0) {}
-            window.addEventListener('beforeunload', function(e) {
-              e.stopImmediatePropagation();
-              e.stopPropagation();
-              delete e.returnValue;
-              e.returnValue = undefined;
-            }, true);
-          } catch(e) {}
-        })();
-      `
-    });
-  } catch (e) {}
+              var origAEL = EventTarget.prototype.addEventListener;
+              EventTarget.prototype.addEventListener = function(type, listener, options) {
+                if (type === 'beforeunload') return;
+                return origAEL.apply(this, arguments);
+              };
+              window.onbeforeunload = null;
+              document.onbeforeunload = null;
+              if (document.body) document.body.onbeforeunload = null;
+              try {
+                Object.defineProperty(window, 'onbeforeunload', {
+                  get: function() { return null; },
+                  set: function() {},
+                  configurable: true
+                });
+              } catch(e0) {}
+              window.addEventListener('beforeunload', function(e) {
+                e.stopImmediatePropagation();
+                e.stopPropagation();
+                delete e.returnValue;
+                e.returnValue = undefined;
+              }, true);
+            } catch(e) {}
+          })();
+        `
+      });
+    } catch (e) {}
 
-  let currentQuestionNum = 0;
-  let loopIterations = 0;
-  const maxIterations = 80;
-  let lastQuestionText = '';
-  let sameQuestionRepeatCount = 0;
+    let currentQuestionNum = 0;
+    let loopIterations = 0;
+    const maxIterations = 80;
+    let lastQuestionText = '';
+    let sameQuestionRepeatCount = 0;
 
-  try {
     while (loopIterations < maxIterations) {
       loopIterations++;
 
-      if (activeQuizRunId !== runId || callbacks.isCancelled() || globalAgentStateMachine.isAborted()) {
+      if (signal.aborted || callbacks.isCancelled?.()) {
         callbacks.onLog('[QUIZ_SOLVER] Solver was stopped by user.');
-        callbacks.onFinish('Quiz solver stopped.', false);
-        return;
+        return { result: 'Quiz solver stopped.', success: false };
       }
 
-      if (callbacks.isPaused() || globalAgentStateMachine.isPaused() || globalAgentStateMachine.isPausing()) {
+      if (callbacks.isPaused?.() || globalAgentStateMachine.isPaused() || globalAgentStateMachine.isPausing()) {
         globalAgentStateMachine.confirmPaused();
         callbacks.onStatusUpdate('Solver Paused (Browser is interactive)', currentQuestionNum);
         // Release webview interaction lock during pause
         await releaseWebviewInteractionLock(tabId);
 
         const resumed = await globalAgentStateMachine.waitForResume(globalAgentStateMachine.getSignal());
-        if (!resumed || activeQuizRunId !== runId || callbacks.isCancelled() || globalAgentStateMachine.isAborted()) {
+        if (!resumed || signal.aborted || callbacks.isCancelled?.()) {
           callbacks.onLog('[QUIZ_SOLVER] Solver stopped while paused.');
-          callbacks.onFinish('Quiz solver stopped.', false);
-          return;
+          return { result: 'Quiz solver stopped.', success: false };
         }
 
         // Re-lock on resume
@@ -1101,158 +1108,159 @@ export async function runAutoQuizSolver(
       globalAgentStateMachine.setPendingAction(`Solving Question ${currentQuestionNum || 1}...`);
       callbacks.onStatusUpdate(`Analyzing Question ${currentQuestionNum || 1}...`, currentQuestionNum || 1);
 
-    // 1. Observe current page with progressive retries
-    let questionState: QuizQuestionData | null = null;
-    let observeAttempts = 0;
-    const maxObserveAttempts = 4;
+      // 1. Observe current page with progressive retries
+      let questionState: QuizQuestionData | null = null;
+      let observeAttempts = 0;
+      const maxObserveAttempts = 4;
 
-    while (observeAttempts < maxObserveAttempts) {
-      observeAttempts++;
-      try {
-        questionState = await observeQuizPage(tabId);
-        if (questionState && (questionState.options.length > 0 || questionState.isCompleted || questionState.hasNext || questionState.hasSubmit)) {
-          break;
+      while (observeAttempts < maxObserveAttempts) {
+        signal.throwIfAborted();
+        observeAttempts++;
+        try {
+          questionState = await observeQuizPage(tabId, signal);
+          if (questionState && (questionState.options.length > 0 || questionState.isCompleted || questionState.hasNext || questionState.hasSubmit)) {
+            break;
+          }
+        } catch (err: any) {
+          signal.throwIfAborted();
+          callbacks.onLog(`[QUIZ_SOLVER] Observation note (attempt ${observeAttempts}/${maxObserveAttempts}): ${err?.message || err}`);
         }
-      } catch (err: any) {
-        callbacks.onLog(`[QUIZ_SOLVER] Observation note (attempt ${observeAttempts}/${maxObserveAttempts}): ${err?.message || err}`);
-      }
 
-      if (observeAttempts < maxObserveAttempts) {
-        callbacks.onLog(`[QUIZ_SOLVER] Waiting for page DOM to settle (Retry ${observeAttempts}/${maxObserveAttempts})...`);
-        await new Promise(r => setTimeout(r, 1000 * observeAttempts));
-      }
-    }
-
-    if (!questionState) {
-      questionState = {
-        isCompleted: false,
-        questionText: '',
-        options: [],
-        scoreText: '',
-        progressText: '',
-        hasSubmit: false,
-        hasNext: false
-      };
-    }
-
-    // 2. Check if test is completed
-    if (questionState.isCompleted || (questionState.options.length === 0 && !questionState.hasSubmit && !questionState.hasNext && currentQuestionNum > 0)) {
-      callbacks.onTimelineUpdate({
-        id: `step-${currentQuestionNum}-complete`,
-        timestamp: new Date().toLocaleTimeString(),
-        actionType: 'COMPLETED',
-        target: 'Assessment',
-        result: `All questions finished! ${questionState.scoreText ? `Final Score: ${questionState.scoreText}` : ''}`,
-        status: 'success'
-      });
-      callbacks.onLog(`[QUIZ_SOLVER] Assessment Complete! Score: ${questionState.scoreText || 'Completed'}`);
-      callbacks.onFinish(`Assessment completed successfully! ${questionState.scoreText ? `Final Score: ${questionState.scoreText}` : ''}`, true);
-      return;
-    }
-
-    // If page is currently showing NEXT/CONTINUE button without options (e.g. between questions), advance
-    if (questionState.hasNext && !questionState.hasSubmit && questionState.options.length === 0) {
-      callbacks.onLog('[QUIZ_SOLVER] Advancing to next question...');
-      await advanceNextQuestion(tabId);
-      await new Promise(r => setTimeout(r, 1200));
-      continue;
-    }
-
-    // 3. Question tracking & Stall protection
-    const currentQText = (questionState.questionText || '').trim();
-    const progress = questionState.progressText || '';
-
-    const isSameQuestion = Boolean(
-      lastQuestionText &&
-      currentQText &&
-      (lastQuestionText === currentQText || (lastQuestionText.length > 30 && lastQuestionText.slice(0, 50) === currentQText.slice(0, 50)))
-    );
-
-    if (isSameQuestion) {
-      sameQuestionRepeatCount++;
-      callbacks.onLog(`[QUIZ_SOLVER] Still on Question ${currentQuestionNum} (Attempt ${sameQuestionRepeatCount})...`);
-
-      if (sameQuestionRepeatCount === 2) {
-        callbacks.onLog('[QUIZ_SOLVER] Checking for NEXT / CONTINUE button to advance...');
-        const advanced = await advanceNextQuestion(tabId);
-        if (advanced) {
-          await new Promise(r => setTimeout(r, 1200));
-          continue;
-        }
-      } else if (sameQuestionRepeatCount >= 4) {
-        callbacks.onLog('[QUIZ_SOLVER] Question did not advance after multiple attempts. Attempting SKIP...');
-        const skipped = await skipCurrentQuestion(tabId);
-        if (skipped) {
-          callbacks.onLog('[QUIZ_SOLVER] Triggered SKIP to proceed.');
-          await new Promise(r => setTimeout(r, 1500));
-          continue;
+        if (observeAttempts < maxObserveAttempts) {
+          callbacks.onLog(`[QUIZ_SOLVER] Waiting for page DOM to settle (Retry ${observeAttempts}/${maxObserveAttempts})...`);
+          await delay(1000 * observeAttempts, signal);
         }
       }
-    } else {
-      currentQuestionNum++;
-      sameQuestionRepeatCount = 1;
-      lastQuestionText = currentQText;
-    }
 
-    callbacks.onLog(`[QUIZ_SOLVER] Q${currentQuestionNum}${progress ? ` (${progress})` : ''}: "${(currentQText || 'Question').slice(0, 60)}..." (Options: ${questionState.options.length})`);
+      signal.throwIfAborted();
+      if (!questionState) {
+        questionState = {
+          isCompleted: false,
+          questionText: '',
+          options: [],
+          scoreText: '',
+          progressText: '',
+          hasSubmit: false,
+          hasNext: false
+        };
+      }
 
-    // If options are still empty, wait briefly and retry observation once
-    if (questionState.options.length === 0) {
-      callbacks.onLog('[QUIZ_SOLVER] No options found on first pass. Retrying page observation...');
-      await new Promise(r => setTimeout(r, 800));
-      try {
-        questionState = await observeQuizPage(tabId);
-      } catch (e) {}
+      // 2. Check if test is completed
+      if (questionState.isCompleted || (questionState.options.length === 0 && !questionState.hasSubmit && !questionState.hasNext && currentQuestionNum > 0)) {
+        callbacks.onTimelineUpdate({
+          id: `step-${currentQuestionNum}-complete`,
+          timestamp: new Date().toLocaleTimeString(),
+          actionType: 'COMPLETED',
+          target: 'Assessment',
+          result: `All questions finished! ${questionState.scoreText ? `Final Score: ${questionState.scoreText}` : ''}`,
+          status: 'success'
+        });
+        callbacks.onLog(`[QUIZ_SOLVER] Assessment Complete! Score: ${questionState.scoreText || 'Completed'}`);
+        return { result: `Assessment completed successfully! ${questionState.scoreText ? `Final Score: ${questionState.scoreText}` : ''}`, success: true };
+      }
 
-      if (questionState.options.length === 0) {
-        if (questionState.hasNext) {
-          await advanceNextQuestion(tabId);
-        } else {
-          await skipCurrentQuestion(tabId);
-        }
-        await new Promise(r => setTimeout(r, 1200));
+      // If page is currently showing NEXT/CONTINUE button without options (e.g. between questions), advance
+      if (questionState.hasNext && !questionState.hasSubmit && questionState.options.length === 0) {
+        callbacks.onLog('[QUIZ_SOLVER] Advancing to next question...');
+        await advanceNextQuestion(tabId);
+        await delay(1200, signal);
         continue;
       }
+
+      // 3. Question tracking & Stall protection
+      const currentQText = (questionState.questionText || '').trim();
+      const progress = questionState.progressText || '';
+
+      const isSameQuestion = Boolean(
+        lastQuestionText &&
+        currentQText &&
+        (lastQuestionText === currentQText || (lastQuestionText.length > 30 && lastQuestionText.slice(0, 50) === currentQText.slice(0, 50)))
+      );
+
+      if (isSameQuestion) {
+        sameQuestionRepeatCount++;
+        callbacks.onLog(`[QUIZ_SOLVER] Still on Question ${currentQuestionNum} (Attempt ${sameQuestionRepeatCount})...`);
+
+        if (sameQuestionRepeatCount === 2) {
+          callbacks.onLog('[QUIZ_SOLVER] Checking for NEXT / CONTINUE button to advance...');
+          const advanced = await advanceNextQuestion(tabId);
+          if (advanced) {
+            await delay(1200, signal);
+            continue;
+          }
+        } else if (sameQuestionRepeatCount >= 4) {
+          callbacks.onLog('[QUIZ_SOLVER] Question did not advance after multiple attempts. Attempting SKIP...');
+          const skipped = await skipCurrentQuestion(tabId);
+          if (skipped) {
+            callbacks.onLog('[QUIZ_SOLVER] Triggered SKIP to proceed.');
+            await delay(1500, signal);
+            continue;
+          }
+        }
+      } else {
+        currentQuestionNum++;
+        sameQuestionRepeatCount = 1;
+        lastQuestionText = currentQText;
+      }
+
+      callbacks.onLog(`[QUIZ_SOLVER] Q${currentQuestionNum}${progress ? ` (${progress})` : ''}: "${(currentQText || 'Question').slice(0, 60)}..." (Options: ${questionState.options.length})`);
+
+      // If options are still empty, wait briefly and retry observation once
+      if (questionState.options.length === 0) {
+        callbacks.onLog('[QUIZ_SOLVER] No options found on first pass. Retrying page observation...');
+        await delay(800, signal);
+        try {
+          questionState = await observeQuizPage(tabId, signal);
+        } catch (e) {}
+
+        signal.throwIfAborted();
+        if (questionState.options.length === 0) {
+          if (questionState.hasNext) {
+            await advanceNextQuestion(tabId);
+          } else {
+            await skipCurrentQuestion(tabId);
+          }
+          await delay(1200, signal);
+          continue;
+        }
+      }
+
+      // 4. Solve with AI
+      callbacks.onStatusUpdate(`Solving Question ${currentQuestionNum}...`, currentQuestionNum);
+      let selectedAnswer = '';
+      try {
+        selectedAnswer = await solveQuestionWithAI(questionState, settings, signal);
+      } catch (aiErr: any) {
+        signal.throwIfAborted();
+        callbacks.onLog(`[QUIZ_SOLVER] AI error: ${aiErr?.message}. Defaulting to first option.`);
+        selectedAnswer = questionState.options[0]?.text || '';
+      }
+
+      signal.throwIfAborted();
+      if (!selectedAnswer && questionState.options.length > 0) {
+        selectedAnswer = questionState.options[0].text;
+      }
+
+      callbacks.onLog(`[QUIZ_SOLVER] Selected Answer: "${selectedAnswer}"`);
+
+      // 5. Click & Submit
+      callbacks.onTimelineUpdate({
+        id: `step-${currentQuestionNum}`,
+        timestamp: new Date().toLocaleTimeString(),
+        actionType: 'SUBMIT_ANSWER',
+        target: `Q${currentQuestionNum}: ${selectedAnswer}`,
+        result: `Selected: ${selectedAnswer} (${questionState.progressText || `Question ${currentQuestionNum}`})`,
+        status: 'success'
+      });
+
+      await executeQuizAnswer(tabId, selectedAnswer);
+
+      // Pacing pause to allow DOM transition and grading animation
+      await delay(1400, signal);
     }
 
-    // 4. Solve with AI
-    callbacks.onStatusUpdate(`Solving Question ${currentQuestionNum}...`, currentQuestionNum);
-    let selectedAnswer = '';
-    try {
-      selectedAnswer = await solveQuestionWithAI(questionState, settings);
-    } catch (aiErr: any) {
-      callbacks.onLog(`[QUIZ_SOLVER] AI error: ${aiErr?.message}. Defaulting to first option.`);
-      selectedAnswer = questionState.options[0]?.text || '';
-    }
-
-    if (!selectedAnswer && questionState.options.length > 0) {
-      selectedAnswer = questionState.options[0].text;
-    }
-
-    callbacks.onLog(`[QUIZ_SOLVER] Selected Answer: "${selectedAnswer}"`);
-
-    // 5. Click & Submit
-    callbacks.onTimelineUpdate({
-      id: `step-${currentQuestionNum}`,
-      timestamp: new Date().toLocaleTimeString(),
-      actionType: 'SUBMIT_ANSWER',
-      target: `Q${currentQuestionNum}: ${selectedAnswer}`,
-      result: `Selected: ${selectedAnswer} (${questionState.progressText || `Question ${currentQuestionNum}`})`,
-      status: 'success'
-    });
-
-    await executeQuizAnswer(tabId, selectedAnswer);
-
-    // Pacing pause to allow DOM transition and grading animation
-    await new Promise(r => setTimeout(r, 1400));
-  }
-
-    callbacks.onFinish(`Completed assessment session (${currentQuestionNum} questions handled).`, true);
+    return { result: 'Assessment step limit reached before completion.', success: false };
   } finally {
-    if (activeQuizRunId === runId) {
-      activeQuizRunId = null;
-    }
     await releaseWebviewInteractionLock(tabId).catch(() => {});
-    globalAgentStateMachine.confirmStopped();
   }
 }

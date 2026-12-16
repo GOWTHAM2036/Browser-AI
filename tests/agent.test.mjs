@@ -468,7 +468,7 @@ test('safe resume & user navigation conflict recovery in agentLoop', async () =>
 
   // 1. Safe resume: clears stale observations and plans
   assert.ok(agentLoopCode.includes('wasJustResumed = true'), 'Must flag wasJustResumed on resume');
-  assert.ok(agentLoopCode.includes('previousObservation = null'), 'Must clear previousObservation on resume');
+  assert.ok(agentLoopCode.includes('lastPageHash = null'), 'Must clear previous page attempts on resume');
   assert.ok(agentLoopCode.includes('previousObservationHash = null'), 'Must clear observation hash on resume');
 
   // 2. User navigation conflict recovery
@@ -612,12 +612,8 @@ test('agentLoop: manages webview interaction lock lifecycle (start, pause, resum
   // 4. Re-engages webview lock on resume
   assert.ok(agentLoopCode.includes('await lockWebviewInteraction(controlledTabId)'), 'Must re-lock webview interaction upon resume');
 
-  // 5. Re-locks after navigations
-  assert.ok(agentLoopCode.includes('await waitForPageSettled(controlledTabId, { expectedUrl: formattedUrl, timeoutMs: 1200 });\n          await lockWebviewInteraction(controlledTabId);'), 'Must re-lock after navigate action');
 
-  // 6. Releases lock in finally block and cancelActiveAgentRun
-  assert.ok(agentLoopCode.includes('await releaseWebviewInteractionLock(controlledTabId).catch'), 'Must release lock in finally block');
-  assert.ok(agentLoopCode.includes('releaseWebviewInteractionLock(activeControlledTabId).catch'), 'Must release lock in cancelActiveAgentRun');
+  // Cancellation and final release are exercised by the run tests below.
 });
 
 test('BrowserShell & Omnibox: disables address bar and navigation controls while agent is running', async () => {
@@ -781,3 +777,476 @@ async function loadInPageOverlay() {
   return import(pathToFileURL(join(outDir, 'inPageOverlay.js')).href + '?cache=' + Date.now());
 }
 
+
+/** Bundle the real runners and store together, replacing only their external I/O. */
+async function loadRunHarness() {
+  const fixtures = {
+    '@tauri-apps/api/core': 'export const invoke = (...args) => io.invoke(...args)',
+    '@tauri-apps/api/event': `
+      export async function listen(name, handler) {
+        if (name === 'tab-metadata-update') {
+          io.metadata = handler;
+          return () => { io.metadata = null; };
+        }
+        io.listener = handler;
+        return () => { io.listener = null; };
+      }`,
+    '../ai': `
+      export const getActiveProvider = () => ({ chat: (...args) => io.chat(...args) });
+      export const getApiKey = () => undefined;`,
+    './visualEvents': `
+      export function emitAgentVisualEvent() {}
+      export function hideAgentCursor() {}
+      export function completeAgentVisualAction() {}`
+  };
+  await mkdir(outDir, { recursive: true });
+  const outfile = join(outDir, 'runHarness.js');
+  await esbuild.build({
+    stdin: {
+      resolveDir: repoRoot,
+      contents: `
+        export * from './src/services/agent/agentLoop';
+        export * from './src/services/agent/quizSolver';
+        export * from './src/services/agent/navigation';
+        export * from './src/services/agent/observer';
+        export * from './src/services/agent/messageState';
+        export * from './src/store/agentExecutionStore';
+        export * from './src/services/agent/executionStateMachine';
+        export { io } from 'fixture-io';
+      `
+    },
+    plugins: [{
+      name: 'agent-fixtures',
+      setup(build) {
+        build.onResolve({ filter: /^fixture-io$/ }, () => ({ path: 'io', namespace: 'shared' }));
+        build.onLoad({ filter: /.*/, namespace: 'shared' }, () => ({ contents: 'export const io = {}' }));
+        build.onResolve({ filter: /.*/ }, ({ path }) =>
+          Object.hasOwn(fixtures, path) ? { path, namespace: 'fixture' } : undefined);
+        build.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({
+          contents: "import { io } from 'fixture-io';\n" + fixtures[path]
+        }));
+      }
+    }],
+    bundle: true, format: 'esm', external: ['zustand'], outfile
+  });
+  const app = await import(pathToFileURL(outfile).href + '?id=' + crypto.randomUUID());
+  const { io, globalAgentStateMachine: machine } = app;
+  const finishes = [];
+  const timeline = new Map();
+  const navigation = [];
+  const locks = [];
+  const page = { url: 'https://initial.test/', title: 'Start', elements: [], text: 'Welcome' };
+  io.reads = [];
+  io.emitLoad = (type, url, label = 'tab-tab') => io.metadata?.({
+    payload: { webview_label: label, payload: JSON.stringify({ type, url }) }
+  });
+  io.invoke = async (cmd, args) => {
+    if (cmd === 'set_tab_interaction_lock') locks.push(args.locked);
+    if (cmd === 'navigate_tab_webview') {
+      navigation.push(args.url);
+      page.url = io.redirect ?? args.url;
+      page.text = io.destinationText ?? 'Ready';
+      io.emitLoad('page_start_load', args.url);
+      if (!io.deferLoad) io.emitLoad('page_load', page.url);
+    }
+    if (args.js === app.observationScript || args.js === app.navigationObservationScript) {
+      io.reads.push(args.js === app.observationScript ? 'full' : 'destination');
+      io.listener({ payload: 'ARIA_AGENT_OBSERVATION:' + JSON.stringify(page) });
+    }
+    if (args.js === app.quizExtractScript) {
+      io.listener({ payload: 'QUIZ_SNAPSHOT:' + JSON.stringify({ isCompleted: true, options: [] }) });
+    }
+  };
+  io.plans = 0;
+  io.chat = async function* () {
+    io.plans++;
+    yield JSON.stringify(io.action ?? { action: 'done', reason: 'Task complete' });
+  };
+  const callbacks = {
+    msgId: 'message-one', onStatusUpdate() {}, onLog() {},
+    onTimelineUpdate: item => timeline.set(item.id, item),
+    getTabs: () => [{ id: 'tab', url: page.url, title: page.title }],
+    onFinish: (result, success, stopped) => finishes.push({
+      result, success, stopped, state: app.useAgentExecutionStore.getState(), locked: locks.at(-1)
+    })
+  };
+  const run = goal => app.runAgentLoop(goal, 'tab', {}, callbacks);
+  return { app, machine, page, io, run, callbacks, finishes, navigation, timeline, locks };
+}
+
+test('direct open verifies login redirect once and leaves controls ready for another task', async () => {
+  const { io, run, machine, callbacks, navigation, timeline, finishes } = await loadRunHarness();
+  io.redirect = 'https://accounts.ccbp.in/login';
+  const first = run('open learning.ccbp.in');
+  assert.equal(machine.getMsgId(), callbacks.msgId);
+  await first;
+  assert.deepEqual(navigation, ['https://learning.ccbp.in']);
+  assert.deepEqual(io.reads, ['destination']);
+  assert.equal(io.metadata, null);
+  assert.equal(io.plans, 0);
+  assert.equal(timeline.size, 1);
+  assert.equal([...timeline.values()][0].status, 'success');
+  assert.equal(finishes.length, 1);
+  const final = finishes[0];
+  assert.match(final.result, /accounts\.ccbp\.in/);
+  assert.equal(final.success, true);
+  assert.equal(final.locked, false);
+  assert.equal(final.state.executionState, 'completed');
+  for (const key of ['runId', 'msgId', 'tabId', 'goal', 'pendingAction', 'confirmationMessage']) {
+    assert.equal(final.state[key], null, key);
+  }
+  assert.equal(machine.requestStop(), false);
+  machine.confirmStopped();
+  assert.equal(machine.getState(), 'completed');
+  callbacks.msgId = 'message-two';
+  const second = run('read this page');
+  assert.equal(machine.getMsgId(), 'message-two');
+  await second;
+  assert.equal(finishes.length, 2);
+  assert.equal(finishes[1].state.executionState, 'completed');
+  assert.equal(io.plans, 1);
+});
+
+test('unavailable YouTube page ends with an error instead of another navigation', async () => {
+  const { run, io, finishes, navigation } = await loadRunHarness();
+  io.destinationText = "This page isn't available. Sorry about that. Try searching for something else.";
+  io.action = { action: 'navigate', url: 'https://www.youtube.com/@yourubw' };
+  await run('open yourubw');
+  assert.equal(navigation.length, 1);
+  assert.equal(io.plans, 1);
+  assert.match(finishes[0].result, /unavailable/);
+  assert.equal(finishes[0].state.executionState, 'error');
+  assert.equal(finishes[0].locked, false);
+});
+
+test('open verification respects full URLs and rejects unrelated pages and stale metadata', async () => {
+  const { app } = await loadRunHarness();
+  const target = 'https://example.com/Lesson?id=A';
+  assert.equal(app.directOpenTarget('open ' + target), target);
+  assert.equal(app.directOpenTarget('open example.com and search for tools'), null);
+  assert.equal(app.directOpenTarget('open youtube and play music'), null);
+  const page = { url: target, title: 'Lesson', text: 'Hello', elements: [] };
+  assert.equal(app.verifyOpen(target, page).success, true);
+  assert.equal(app.verifyOpen(target, app.createMinimalObservation(target, 'Lesson')), null);
+  assert.equal(app.verifyOpen(target, { ...page, url: 'https://other.test/' }), null);
+  assert.equal(app.verifyOpen(target, { ...page, url: 'https://example.com/' }), null);
+  assert.equal(app.verifyOpen(target, { ...page, title: '404 Not Found' }).success, false);
+});
+
+test('Stop cancels planning, ignores late model actions, unlocks, and allows a new run', async () => {
+  const { run, io, machine, finishes, navigation, locks } = await loadRunHarness();
+  const planning = Promise.withResolvers();
+  const lateResponse = Promise.withResolvers();
+  io.chat = async function* (_, { signal }) {
+    planning.resolve(signal);
+    await lateResponse.promise;
+    yield JSON.stringify({ action: 'navigate', url: 'https://unexpected.test' });
+  };
+  const running = run('open a result');
+  const signal = await planning.promise;
+  await machine.stopAndWait();
+  await running;
+  assert.equal(signal.aborted, true);
+  lateResponse.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(navigation, []);
+  assert.deepEqual(locks, [true, false]);
+  assert.equal(io.listener, null);
+  assert.equal(finishes.length, 1);
+  assert.equal(finishes[0].stopped, true);
+  assert.equal(finishes[0].state.executionState, 'idle');
+  assert.equal(machine.getRunId(), null);
+  assert.equal(machine.startRun('next', 'new', 'tab', 'new task'), true);
+});
+
+test('stalled planning is bounded and a provider exception also ends the run', async () => {
+  const { io, run, finishes } = await loadRunHarness();
+  io.action = { action: 'click', element_id: 'missing' };
+  await run('click a link');
+  assert.equal(io.plans, 4);
+  assert.equal(finishes[0].success, false);
+  io.chat = async function* () { throw new Error('Offline'); };
+  await run('read the page');
+  assert.equal(finishes.length, 2);
+  assert.match(finishes[1].result, /Offline/);
+  assert.equal(finishes[1].state.executionState, 'error');
+  assert.equal(finishes[1].locked, false);
+});
+
+test('quiz completion releases the lock and a saved completed card cannot inherit a later stop', async () => {
+  const { app, callbacks, finishes, machine } = await loadRunHarness();
+  await app.runAutoQuizSolver('tab', {}, callbacks);
+  assert.equal(finishes.length, 1);
+  assert.equal(finishes[0].state.executionState, 'completed');
+  assert.equal(finishes[0].locked, false);
+  const previous = app.restoreMessage({
+    running: true, paused: true, executionState: 'stopping', status: 'Completed',
+    pendingAction: 'Stopping...', result: 'Opened', timeline: []
+  });
+  machine.startRun('other', 'message-two', 'tab', 'another task');
+  machine.requestStop();
+  assert.equal(previous.executionState, 'completed');
+  assert.equal(previous.running, false);
+  assert.equal(previous.paused, false);
+  assert.equal(previous.pendingAction, undefined);
+});
+
+test('declining confirmation never leaves the runner paused or submits the action', async () => {
+  const { run, io, machine, finishes, navigation } = await loadRunHarness();
+  io.action = { action: 'navigate', url: 'https://example.com/checkout' };
+  const pending = Promise.withResolvers();
+  const unsubscribe = machine.subscribe(() => {
+    if (machine.getPendingConfirmation()) pending.resolve();
+  });
+  const running = run('continue to checkout');
+  await pending.promise;
+  unsubscribe();
+  assert.equal(machine.getState(), 'paused');
+  assert.equal(machine.startRun('duplicate', 'duplicate', 'tab', 'duplicate'), false);
+  machine.respondToConfirmation(false);
+  await running;
+  assert.deepEqual(navigation, []);
+  assert.equal(finishes[0].success, false);
+  assert.equal(finishes[0].state.executionState, 'error');
+  assert.equal(finishes[0].state.confirmationMessage, null);
+  assert.equal(finishes[0].locked, false);
+});
+
+test('Stop during DOM observation removes the listener and releases the webview', async () => {
+  const { app, run, io, machine, finishes, locks } = await loadRunHarness();
+  const observing = Promise.withResolvers();
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (args.js === app.observationScript) return observing.resolve();
+    return invoke(cmd, args);
+  };
+  const running = run('read the page');
+  await observing.promise;
+  app.cancelActiveAgentRun();
+  await running;
+  assert.deepEqual(locks, [true, false]);
+  assert.equal(io.listener, null);
+  assert.equal(io.plans, 0);
+  assert.equal(machine.getState(), 'idle');
+  assert.equal(finishes.length, 1);
+});
+
+test('agent reuses a verified snapshot for the next plan and re-locks after navigation', async () => {
+  const { run, io, finishes, locks } = await loadRunHarness();
+  const actions = [
+    { action: 'navigate', url: 'https://next.test/' },
+    { action: 'done', reason: 'Arrived' }
+  ];
+  io.chat = async function* () { yield JSON.stringify(actions.shift()); };
+  await run('follow the link');
+  assert.equal(finishes[0].success, true);
+  assert.deepEqual(io.reads, ['full', 'full']);
+  assert.deepEqual(locks, [true, true, false]);
+});
+
+test('only a matching tab load wakes navigation, and Stop removes the listener', async () => {
+  const { io, run, machine, finishes } = await loadRunHarness();
+  io.deferLoad = true;
+  const pending = run('open example.com');
+  await new Promise(resolve => setImmediate(resolve));
+  io.emitLoad('page_load', 'https://example.com/', 'tab-other');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(io.reads, []);
+  assert.equal(typeof io.metadata, 'function');
+  machine.requestStop();
+  await pending;
+  assert.equal(io.metadata, null);
+  assert.equal(finishes[0].stopped, true);
+  assert.equal(finishes[0].locked, false);
+});
+
+test('compact destination script reports the visible page without walking controls', async () => {
+  const { navigationObservationScript } = await loadAgentObserver();
+  const location = { href: 'https://example.com/' };
+  const document = { title: 'Example', body: { innerText: 'Welcome' }, readyState: 'complete' };
+  const window = { addEventListener() {} };
+  new Function('window', 'document', 'location', navigationObservationScript)(window, document, location);
+  const payload = new URL(location.href).searchParams.get('payload');
+  assert.deepEqual(JSON.parse(payload.slice('ARIA_AGENT_OBSERVATION:'.length)), {
+    url: 'https://example.com/', title: 'Example', text: 'Welcome', elements: []
+  });
+});
+
+test('missing load events fall back to a destination check without repeating navigation', async () => {
+  const { io, run, finishes, navigation } = await loadRunHarness();
+  io.deferLoad = true;
+  await run('open example.com');
+  assert.equal(finishes[0].success, true);
+  assert.deepEqual(navigation, ['https://example.com']);
+  assert.deepEqual(io.reads, ['destination']);
+  assert.equal(io.metadata, null);
+});
+
+test('a loading tab gets a new observation instead of a cached plan', async () => {
+  const { run, io, callbacks, finishes } = await loadRunHarness();
+  const tabs = callbacks.getTabs;
+  callbacks.getTabs = () => tabs().map(tab => ({ ...tab, loading: true }));
+  const actions = [
+    { action: 'navigate', url: 'https://next.test/' },
+    { action: 'done', reason: 'Arrived' }
+  ];
+  io.chat = async function* () { yield JSON.stringify(actions.shift()); };
+  await run('follow the link');
+  assert.equal(finishes[0].success, true);
+  assert.deepEqual(io.reads, ['full', 'full', 'full']);
+});
+ 
+test('a failed observation is retried without asking the model to keep waiting', async () => {
+  const { app, run, io, finishes } = await loadRunHarness();
+  const invoke = io.invoke;
+  let reads = 0;
+  io.invoke = async (cmd, args) => {
+    if (args.js === app.observationScript) {
+      reads++;
+      io.listener({ payload: 'ARIA_AGENT_OBSERVATION_ERROR:unavailable' });
+      return;
+    }
+    return invoke(cmd, args);
+  };
+  await run('compare two offers');
+  assert.equal(reads, 2);
+  assert.equal(io.plans, 0);
+  assert.equal(finishes[0].success, false);
+  assert.equal(finishes[0].locked, false);
+});
+
+test('a blank page with only the agent badge is retried locally, while text-only pages work', async () => {
+  const { page, io, run, finishes } = await loadRunHarness();
+  page.text = 'ARIA AGENT | Step 2 | Observing page';
+  await run('read this page');
+  assert.equal(io.plans, 0);
+  assert.equal(io.reads.length, 3);
+  assert.equal(finishes[0].success, false);
+  page.text = 'Samsung Galaxy S24 256GB in stock';
+  await run('read this page');
+  assert.equal(io.plans, 1);
+  assert.equal(finishes[1].success, true);
+});
+
+test('compact recovery reads the current page when the full message is lost', async () => {
+  const { app, io, run, finishes } = await loadRunHarness();
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (args.js === app.observationScript) return;
+    if (args.js === app.recoveryObservationScript) {
+      const location = { href: 'https://initial.test/' };
+      const document = { title: 'Shop', body: { innerText: 'Available' }, querySelectorAll: () => [] };
+      new Function('window', 'document', 'location', args.js)({ addEventListener() {} }, document, location);
+      io.listener({ payload: new URL(location.href).searchParams.get('payload') });
+      return;
+    }
+    return invoke(cmd, args);
+  };
+  await run('read this page');
+  assert.equal(io.plans, 1);
+  assert.equal(finishes[0].success, true);
+});
+
+test('comparison retains evidence across tabs and cannot finish after the first store', async () => {
+  const { io, page, run, callbacks, finishes } = await loadRunHarness();
+  const first = 'https://www.amazon.in/search';
+  const second = 'https://www.flipkart.com/search';
+  const duplicate = 'https://amazon.in/product';
+  io.destinationText = 'S24 256GB first offer';
+  const actions = [
+    { action: 'navigate', url: first },
+    { action: 'done', reason: 'Premature' },
+    { action: 'navigate', url: duplicate, target: 'new_tab' },
+    { action: 'done', reason: 'Duplicate store' },
+    { action: 'navigate', url: second },
+    { action: 'done', reason: 'Both offers compared' }
+  ];
+  const prompts = [];
+  const opened = [];
+  io.chat = async function* (messages) {
+    prompts.push(messages[1].content);
+    yield JSON.stringify(actions.shift());
+  };
+  callbacks.addTab = async url => {
+    opened.push(url);
+    page.url = url;
+    page.text = url === duplicate ? 'Same shop' : 'S24 256GB second offer';
+    return url === duplicate ? 'duplicate' : 'other';
+  };
+  callbacks.getTabs = () => [{ id: 'tab', url: first }, { id: 'other', url: second }, { id: 'duplicate', url: duplicate }];
+  const tabs = callbacks.getTabs;
+  callbacks.getTabs = () => opened.length ? tabs() : [{ id: 'tab', url: page.url }];
+  await run('Compare Amazon India and Flipkart in separate tabs. Check both websites.');
+  assert.deepEqual(opened, [duplicate, second]);
+  assert.equal(finishes[0].result, 'Both offers compared');
+  assert.match(prompts.at(-1), /first offer/);
+  assert.match(prompts.at(-1), /second offer/);
+  assert.doesNotMatch(prompts.at(-1), /Welcome/);
+});
+
+async function loadTabLayoutHarness() {
+  await mkdir(outDir, { recursive: true });
+  const outfile = join(outDir, 'tabLayout.js');
+  await esbuild.build({
+    stdin: {
+      resolveDir: repoRoot,
+      contents: `
+        export { useBrowserStore } from './src/store/browserStore';
+        export { syncTabLayout } from './src/services/tabLayout';
+        export { calls } from 'test-shell';
+      `
+    },
+    banner: { js: `
+      const localStorage = { getItem: () => null, setItem() {} };
+      const document = { documentElement: { classList: { toggle() {} } } };
+    ` },
+    plugins: [{
+      name: 'test-shell',
+      setup(build) {
+        build.onResolve({ filter: /^(test-shell|@tauri-apps\/api\/(core|webview)|\.\.\/services\/db)$/ },
+          () => ({ path: 'shell', namespace: 'mock' }));
+        build.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents: `
+          export const calls = [];
+          export const invoke = async (cmd, args) => { calls.push({ cmd, ...args }); };
+          export const getAllWebviews = async () => ['main', 'tab-a', 'tab-b', 'tab-orphan'].map(label => ({ label }));
+          const empty = async () => [];
+          export { empty as dbLoadTabs, empty as dbSaveTab, empty as dbDeleteTab,
+            empty as dbAddHistory, empty as dbGetHistory, empty as dbGetBookmarks,
+            empty as dbAddBookmark, empty as dbDeleteBookmark, empty as dbGetReadingList,
+            empty as dbAddReadingListItem, empty as dbMarkReadingListRead, empty as dbDeleteReadingListItem };
+        ` }));
+      }
+    }],
+    bundle: true, format: 'esm', external: ['zustand'], outfile
+  });
+  return import(pathToFileURL(outfile).href + '?id=' + crypto.randomUUID());
+}
+
+test('two simultaneous shell mounts create only one startup tab', async () => {
+  const { useBrowserStore, calls } = await loadTabLayoutHarness();
+  const { initStore } = useBrowserStore.getState();
+  await Promise.all([initStore(), initStore()]);
+  assert.equal(useBrowserStore.getState().tabs.length, 1);
+  assert.equal(calls.filter(call => call.cmd === 'create_tab_webview').length, 1);
+});
+
+test('sidebar layout hides leaked native views and only shows the latest tab inside its measured bounds', async () => {
+  const { syncTabLayout, calls } = await loadTabLayoutHarness();
+  const rect = { left: 0, top: 74, width: 840, height: 726 };
+  await Promise.all([
+    syncTabLayout('a', { ...rect, width: 1200 }, false, true),
+    syncTabLayout('b', rect, false, true)
+  ]);
+  assert.deepEqual(calls.filter(c => c.x < 0).map(c => c.webviewLabel), ['tab-a', 'tab-orphan']);
+  assert.deepEqual(calls.filter(c => c.x >= 0), [
+    { cmd: 'resize_tab_webview', webviewLabel: 'tab-b', x: 0, y: 74, width: 840, height: 726 }
+  ]);
+  calls.length = 0;
+  await syncTabLayout('a', { ...rect, left: 360 }, false, true);
+  assert.equal(calls.at(-1).webviewLabel, 'tab-a');
+  assert.equal(calls.at(-1).x, 360);
+  calls.length = 0;
+  await syncTabLayout('a', rect, true, true);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(c => c.x < 0));
+});

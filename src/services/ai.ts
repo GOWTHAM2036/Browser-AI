@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { fetch } from '@tauri-apps/plugin-http';
 
 export interface ChatOptions {
+  signal?: AbortSignal;
   model: string;
   apiKey?: string;
   baseUrl?: string;
@@ -92,9 +93,9 @@ export class OllamaProvider implements AIProvider {
     }
   }
 
-  async listModels(): Promise<string[]> {
+  async listModels(signal?: AbortSignal): Promise<string[]> {
     try {
-      const res = await fetch(`${this.baseUrl}/api/tags`);
+      const res = await fetch(`${this.baseUrl}/api/tags`, { signal });
       if (!res.ok) return [];
       const data = await res.json();
       return data.models?.map((m: any) => m.name) || [];
@@ -104,7 +105,7 @@ export class OllamaProvider implements AIProvider {
   }
 
   async *chat(messages: { role: string; content: string }[], options: ChatOptions): AsyncIterableIterator<string> {
-    const available = await this.listModels();
+    const available = await this.listModels(options.signal);
     
     // Resolve target model name
     let targetModel = (options.model || '').trim();
@@ -122,6 +123,7 @@ export class OllamaProvider implements AIProvider {
       if (options.onProgress) options.onProgress(`Model ${targetModel} not installed. Pulling...`);
       try {
         const pullRes = await fetch(`${this.baseUrl}/api/pull`, {
+          signal: options.signal,
           method: 'POST',
           body: JSON.stringify({ name: targetModel, stream: true })
         });
@@ -165,6 +167,7 @@ export class OllamaProvider implements AIProvider {
 
     // 2. Run chat completion
     const res = await fetch(`${this.baseUrl}/api/chat`, {
+      signal: options.signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -226,9 +229,9 @@ export class LMStudioProvider implements AIProvider {
     }
   }
 
-  async listModels(): Promise<string[]> {
+  async listModels(signal?: AbortSignal): Promise<string[]> {
     try {
-      const res = await fetch(`${this.baseUrl}/models`);
+      const res = await fetch(`${this.baseUrl}/models`, { signal });
       if (!res.ok) return [];
       const data = await res.json();
       return data.data?.map((m: any) => m.id) || [];
@@ -240,11 +243,12 @@ export class LMStudioProvider implements AIProvider {
   async *chat(messages: { role: string; content: string }[], options: ChatOptions): AsyncIterableIterator<string> {
     let targetModel = (options.model || '').trim();
     if (!targetModel) {
-      const models = await this.listModels();
+      const models = await this.listModels(options.signal);
       targetModel = models[0] || 'default';
     }
 
     const res = await fetch(`${this.baseUrl}/chat/completions`, {
+      signal: options.signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -292,6 +296,7 @@ export class OpenAIProvider implements AIProvider {
     if (!key) throw new Error('OpenAI API Key not configured');
 
     const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      signal: options.signal,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -336,6 +341,7 @@ export class AnthropicProvider implements AIProvider {
     if (!key) throw new Error('Anthropic API Key not configured');
 
     const res = await fetch('https://api.anthropic.com/v1/messages', {
+      signal: options.signal,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -410,6 +416,7 @@ export class GeminiProvider implements AIProvider {
 
     const modelName = options.model;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?key=${key}&alt=sse`, {
+      signal: options.signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -490,6 +497,7 @@ export class CustomOpenAIProvider implements AIProvider {
     if (!baseUrl) throw new Error('Custom Base URL not configured');
 
     const res = await fetch(`${baseUrl}/chat/completions`, {
+      signal: options.signal,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -570,6 +578,7 @@ export class OpenRouterProvider implements AIProvider {
     }
 
     let res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      signal: options.signal,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -588,6 +597,7 @@ export class OpenRouterProvider implements AIProvider {
     if (!res.ok && (res.status === 400 || res.status === 404) && modelToUse !== 'openrouter/free') {
       console.warn(`[OpenRouter] Model ${modelToUse} returned ${res.status}. Falling back to openrouter/free...`);
       res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        signal: options.signal,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

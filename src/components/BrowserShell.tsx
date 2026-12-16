@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import { syncTabLayout } from '../services/tabLayout';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { useBrowserStore } from '../store/browserStore';
 import { TabBar } from './TabBar';
 import { Omnibox } from './Omnibox';
@@ -28,7 +29,6 @@ export const BrowserShell: React.FC = () => {
     reloadActiveTab,
     goBackActiveTab,
     goForwardActiveTab,
-    updateWindowSize,
     addHistoryEntry,
     updateTab
   } = useBrowserStore();
@@ -43,15 +43,6 @@ export const BrowserShell: React.FC = () => {
   // Initialize store and database
   useEffect(() => {
     useBrowserStore.getState().initStore();
-  }, []);
-
-  // Listen to native window resize events
-  useEffect(() => {
-    const handleResize = () => {
-      updateWindowSize(window.innerWidth, window.innerHeight);
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
   }, []);
 
   // Listen for settings open request from SidePanel
@@ -90,44 +81,17 @@ export const BrowserShell: React.FC = () => {
     return () => window.removeEventListener('keydown', handleGlobalShortcuts);
   }, [activeTabId, sidebarOpen]);
 
-  // Position and Size sync for the active child webview
-  useEffect(() => {
-    const syncWebviewBounds = async () => {
-      if (!activeTabId || !containerRef.current) return;
-
-      const rect = containerRef.current.getBoundingClientRect();
-      const isCovered = readerModeActive || settingsOpen;
-
-      // If covered, push it off-screen
-      const x = isCovered ? -10000 : Math.round(rect.left);
-      const y = isCovered ? -10000 : Math.round(rect.top);
-      const width = isCovered ? 100 : Math.max(100, Math.round(rect.width));
-      const height = isCovered ? 100 : Math.max(100, Math.round(rect.height));
-
-      try {
-        await invoke('resize_tab_webview', {
-          webviewLabel: `tab-${activeTabId}`,
-          x,
-          y,
-          width,
-          height
-        });
-      } catch (e) {
-        console.warn('Failed to sync webview bounds', e);
-      }
+  // Measure the space left by the actual toolbar and side panel.
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!activeTabId || !container) return;
+    const update = (reconcile: boolean) => {
+      void syncTabLayout(activeTabId, container.getBoundingClientRect(), readerModeActive || settingsOpen, reconcile);
     };
-
-    // Sync bounds immediately
-    syncWebviewBounds();
-
-    // Setup ResizeObserver to track layout changes
-    if (containerRef.current) {
-      const observer = new ResizeObserver(() => {
-        syncWebviewBounds();
-      });
-      observer.observe(containerRef.current);
-      return () => observer.disconnect();
-    }
+    update(true);
+    const observer = new ResizeObserver(() => update(false));
+    observer.observe(container);
+    return () => observer.disconnect();
   }, [activeTabId, sidebarOpen, readerModeActive, settingsOpen, settings.sidebarPosition]);
 
   // Synchronize interaction lock state on active tab when tab or execution state changes

@@ -23,14 +23,15 @@ export interface AgentElement {
 }
 
 export interface AgentObservation {
+  fallback?: boolean;
+  scrollY?: number;
   url: string;
   title: string;
   text: string;
   elements: AgentElement[];
 }
 
-/** Runs in the child native webview. Returns a rich, compact DOM snapshot with aria-agent-id attributes. */
-export const observationScript = `
+const observationPrelude = `
   (function () {
     try {
       window.onbeforeunload = null;
@@ -49,7 +50,16 @@ export const observationScript = `
 
         var rawStr = String(payload);
         var CHUNK_SIZE = 600;
-        var total = Math.ceil(rawStr.length / CHUNK_SIZE) || 1;
+        // Never split a surrogate pair across independently encoded URLs.
+        var chunks = [];
+        for (var start = 0; start < rawStr.length;) {
+          var end = Math.min(start + CHUNK_SIZE, rawStr.length);
+          var last = rawStr.charCodeAt(end - 1);
+          if (end < rawStr.length && last >= 0xD800 && last <= 0xDBFF) end--;
+          chunks.push(rawStr.slice(start, end));
+          start = end;
+        }
+        var total = chunks.length;
         var msgId = 'msg_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
 
         if (total === 1 && encodeURIComponent(rawStr).length < 1500) {
@@ -62,7 +72,7 @@ export const observationScript = `
         for (var i = 0; i < total; i++) {
           (function(idx) {
             setTimeout(function() {
-              var slice = rawStr.substring(idx * CHUNK_SIZE, (idx + 1) * CHUNK_SIZE);
+              var slice = chunks[idx];
               var encoded = encodeURIComponent(slice);
               console.log('[OBSERVE-IPC-CHUNK-SEND] messageId=' + msgId + ' index=' + idx + ' total=' + total + ' encodedBytes=' + encoded.length);
               var chunkUrl = 'https://tauri-ipc-bridge/chunk?id=' + encodeURIComponent(msgId) +
@@ -76,6 +86,58 @@ export const observationScript = `
       } catch(e) {}
     }
 
+`;
+
+// Direct opens only need the actual URL and enough text to recognize error pages.
+export const navigationObservationScript = `${observationPrelude}
+    function reportDestination() {
+      var snapshot = {
+        url: location.href,
+        title: document.title.slice(0, 100),
+        text: (document.body?.innerText || '').trimStart().slice(0, 250),
+        elements: []
+      };
+      sendIpc('ARIA_AGENT_OBSERVATION:' + JSON.stringify(snapshot));
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', reportDestination, { once: true });
+    } else {
+      reportDestination();
+    }
+  })();
+`;
+
+// Retry independently of the original snapshot. Keep the transfer small and
+// preserve existing action IDs so a delayed full read cannot retarget clicks.
+export const recoveryObservationScript = `${observationPrelude}
+    var controls = [];
+    var nodes = document.querySelectorAll('input,button,a[href],select,textarea,[role="button"]');
+    for (var i = 0; i < nodes.length && controls.length < 32; i++) {
+      var el = nodes[i];
+      if (!el.getClientRects().length) continue;
+      var id = el.getAttribute('aria-agent-id');
+      if (!id) {
+        id = 'recovery-' + i;
+        el.setAttribute('aria-agent-id', id);
+      }
+      var tag = el.tagName.toLowerCase();
+      controls.push({
+        id: id, tag: tag, role: el.getAttribute('role') || tag,
+        text: (el.innerText || el.getAttribute('aria-label') || el.placeholder || '').trim().slice(0, 90),
+        href: typeof el.href === 'string' && el.href.length <= 500 ? el.href : undefined,
+        visible: true, enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true'
+      });
+    }
+    sendIpc('ARIA_AGENT_OBSERVATION:' + JSON.stringify({
+      url: location.href, title: document.title,
+      text: (document.body?.innerText || '').trim().slice(0, 3500),
+      elements: controls, scrollY: window.scrollY
+    }));
+  })();
+`;
+
+/** Full DOM snapshot with aria-agent-id attributes for planning and execution. */
+export const observationScript = `${observationPrelude}
     function getAllDocs() {
       var docs = [{ doc: document, offsetX: 0, offsetY: 0 }];
       try {
@@ -190,7 +252,7 @@ export const observationScript = `
             if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) continue;
 
             var tag = el.tagName.toLowerCase();
-            var inputType = el.type ? el.type.toLowerCase() : '';
+            var inputType = typeof el.type === 'string' ? el.type.toLowerCase() : '';
             var role = el.getAttribute('role') || tag;
             var isChecked = !!(el.checked || el.getAttribute('aria-checked') === 'true');
 
@@ -218,10 +280,10 @@ export const observationScript = `
 
             var ariaLabel = el.getAttribute('aria-label') || undefined;
             var rawName = labelText || ariaLabel || el.getAttribute('name') || el.title || el.placeholder || el.innerText || el.textContent || '';
-            var nameText = rawName.trim().replace(/\\s+/g, ' ').slice(0, 120);
+            var nameText = String(rawName).trim().replace(/\\s+/g, ' ').slice(0, 120);
             var textContent = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
             var val = typeof el.value === 'string' ? el.value : (el.isContentEditable ? el.textContent || '' : undefined);
-            var href = el.href || el.getAttribute('href') || undefined;
+            var href = typeof el.href === 'string' ? el.href : el.getAttribute('href') || undefined;
             if (href && href.startsWith('/')) href = location.origin + href;
 
             // Format specialized descriptions for MCQs, radio buttons, checkboxes, dropdowns
@@ -295,6 +357,7 @@ export const observationScript = `
 
         var snapshot = {
           url: location.href,
+          scrollY: window.scrollY,
           title: document.title || 'Untitled',
           text: pageBodyText.slice(0, 4000),
           elements: elements
@@ -357,6 +420,7 @@ export function createMinimalObservation(
   note?: string
 ): AgentObservation {
   return {
+    fallback: true,
     url: url || '',
     title: title || 'Untitled',
     text: note || 'Page observation fallback: page may still be loading or navigating.',

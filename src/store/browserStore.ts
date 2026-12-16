@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { Tab, BrowserSettings, HistoryItem, Bookmark, ReadingListItem } from '../types';
+import { hiddenBounds } from '../services/tabLayout';
 import { normalizeUrl } from '../services/utils';
 import {
   dbLoadTabs,
@@ -26,12 +27,9 @@ interface BrowserState {
   settings: BrowserSettings;
   sidebarOpen: boolean;
   sidebarMode: 'chat' | 'intelligence' | 'agent' | 'debug';
-  sidebarWidth: number;
   readerModeActive: boolean;
   settingsOpen: boolean;
   askAiActive: boolean;
-  windowWidth: number;
-  windowHeight: number;
 
   // Actions
   initStore: () => Promise<void>;
@@ -45,7 +43,6 @@ interface BrowserState {
   setReaderModeActive: (active: boolean) => Promise<void>;
   setSettingsOpen: (open: boolean) => Promise<void>;
   setAskAiActive: (active: boolean) => void;
-  updateWindowSize: (width: number, height: number) => Promise<void>;
 
   // Navigation
   navigateActiveTab: (url: string) => Promise<void>;
@@ -80,54 +77,7 @@ const DEFAULT_SETTINGS: BrowserSettings = {
 };
 
 export const useBrowserStore = create<BrowserState>((set, get) => {
-  // Helper to calculate active webview bounds
-  const getWebviewBounds = (state: BrowserState) => {
-    // If settings or reader mode are active, push webview off-screen to prevent occlusion
-    if (state.settingsOpen || state.readerModeActive) {
-      return {
-        x: -10000,
-        y: -10000,
-        width: 100,
-        height: 100
-      };
-    }
-
-    const topChromeHeight = 80; // 36px titlebar + 44px navigation bar
-    const sidebarWidth = state.sidebarOpen ? state.sidebarWidth : 0;
-
-    let x = 0;
-    let width = state.windowWidth;
-
-    if (state.sidebarOpen) {
-      if (state.settings.sidebarPosition === 'left') {
-        x = sidebarWidth;
-        width = state.windowWidth - sidebarWidth;
-      } else {
-        width = state.windowWidth - sidebarWidth;
-      }
-    }
-
-    return {
-      x,
-      y: topChromeHeight,
-      width: Math.max(width, 200),
-      height: Math.max(state.windowHeight - topChromeHeight, 200)
-    };
-  };
-
-  // Sync active webview layout on size changes
-  const syncActiveWebviewLayout = async (state: BrowserState) => {
-    if (!state.activeTabId) return;
-    const bounds = getWebviewBounds(state);
-    try {
-      await invoke('resize_tab_webview', {
-        webviewLabel: `tab-${state.activeTabId}`,
-        ...bounds
-      });
-    } catch (e) {
-      console.warn('Failed to resize active webview', e);
-    }
-  };
+  let startup: Promise<void> | undefined;
 
   return {
     tabs: [],
@@ -138,14 +88,12 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     settings: DEFAULT_SETTINGS,
     sidebarOpen: false,
     sidebarMode: 'chat',
-    sidebarWidth: 360,
     readerModeActive: false,
     settingsOpen: false,
     askAiActive: false,
-    windowWidth: window.innerWidth,
-    windowHeight: window.innerHeight,
 
-    initStore: async () => {
+    // React StrictMode may mount the shell twice while SQLite is still loading.
+    initStore: () => startup ??= (async () => {
       // 1. Load settings from LocalStorage
       const savedSettings = localStorage.getItem('aria_settings');
       let settings = savedSettings ? { ...DEFAULT_SETTINGS, ...JSON.parse(savedSettings) } : DEFAULT_SETTINGS;
@@ -183,7 +131,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
 
       // Default: create initial empty tab
       await get().addTab(settings.homepage);
-    },
+    })().catch(error => {
+      startup = undefined;
+      throw error;
+    }),
 
     addTab: async (url) => {
       const settings = get().settings;
@@ -202,13 +153,13 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       await dbSaveTab(newTab);
 
       // Create backend webview
-      const bounds = getWebviewBounds(get() as BrowserState);
+      // Keep the new page off screen until the shell measures its container.
       try {
         await invoke('create_tab_webview', {
           windowLabel: 'main',
           webviewLabel: `tab-${newTab.id}`,
           url: initialUrl,
-          ...bounds
+          ...hiddenBounds
         });
       } catch (e) {
         console.error('Failed to create webview', e);
@@ -253,30 +204,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     },
 
     setActiveTabId: async (id) => {
-      const currentActiveId = get().activeTabId;
-      if (currentActiveId === id) return;
-
-      // Update state first
+      if (get().activeTabId === id) return;
       set({ activeTabId: id, readerModeActive: false });
-
-      // Move old active webview off-screen
-      if (currentActiveId) {
-        try {
-          await invoke('resize_tab_webview', {
-            webviewLabel: `tab-${currentActiveId}`,
-            x: -10000,
-            y: -10000,
-            width: 100,
-            height: 100
-          });
-        } catch (e) {
-          console.warn('Failed to hide old active webview', e);
-        }
-      }
-
-      // Move new active webview back to layout bounds
-      const activeState = get() as BrowserState;
-      await syncActiveWebviewLayout(activeState);
     },
 
     updateTab: async (id, updates) => {
@@ -306,25 +235,16 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
 
     setSidebarOpen: async (open) => {
       set({ sidebarOpen: open });
-      // Layout bounds change when sidebar toggles, so resize active webview!
-      await syncActiveWebviewLayout(get() as BrowserState);
     },
 
     setSidebarMode: (mode) => set({ sidebarMode: mode }),
     setReaderModeActive: async (active) => {
       set({ readerModeActive: active });
-      await syncActiveWebviewLayout(get() as BrowserState);
     },
     setSettingsOpen: async (open) => {
       set({ settingsOpen: open });
-      await syncActiveWebviewLayout(get() as BrowserState);
     },
     setAskAiActive: (active) => set({ askAiActive: active }),
-
-    updateWindowSize: async (width, height) => {
-      set({ windowWidth: width, windowHeight: height });
-      await syncActiveWebviewLayout(get() as BrowserState);
-    },
 
     // NAVIGATION ACTIONS
     navigateActiveTab: async (url) => {
@@ -431,9 +351,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
 
       // Apply theme class
       document.documentElement.classList.toggle('dark', updatedSettings.theme === 'dark' || (updatedSettings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches));
-
-      // Trigger size sync in case layout constraints changed
-      syncActiveWebviewLayout(get() as BrowserState);
     }
   };
 });

@@ -12,9 +12,9 @@ export type AgentExecutionState =
 export const VALID_TRANSITIONS: Record<AgentExecutionState, readonly AgentExecutionState[]> = {
   idle: ['running'],
   running: ['pausing', 'paused', 'stopping', 'completed', 'error'],
-  pausing: ['paused', 'stopping', 'error'],
-  paused: ['running', 'stopping'],
-  stopping: ['idle', 'completed', 'error'],
+  pausing: ['paused', 'stopping', 'completed', 'error'],
+  paused: ['running', 'stopping', 'completed', 'error'],
+  stopping: ['idle'],
   completed: ['running', 'idle'],
   error: ['running', 'idle']
 };
@@ -121,12 +121,13 @@ export class AgentExecutionStateMachine {
   }
 
   setPendingAction(action: string | null): void {
+    if (!this.runId || this.isStopping()) return;
     this.pendingAction = action;
     this.notify(this.state);
   }
 
   startRun(runId: string, msgId: string, tabId: string, goal: string): boolean {
-    if (!canTransition(this.state, 'running')) {
+    if (this.runId !== null || !canTransition(this.state, 'running')) {
       console.warn(`[STATE_MACHINE] Cannot start run: Invalid transition from '${this.state}' to 'running'`);
       return false;
     }
@@ -164,7 +165,7 @@ export class AgentExecutionStateMachine {
   }
 
   requestResume(): boolean {
-    if (!canTransition(this.state, 'running')) {
+    if (!this.isPaused() || this.pendingConfirmation) {
       console.warn(`[STATE_MACHINE] Cannot resume: Invalid transition from '${this.state}' to 'running'`);
       return false;
     }
@@ -185,44 +186,41 @@ export class AgentExecutionStateMachine {
     if (this.state === 'stopping') return true;
 
     if (canTransition(this.state, 'stopping')) {
+      this.pendingAction = 'Stopping agent and cleaning up...';
+      this.pendingConfirmation?.resolve(false);
+      this.pendingConfirmation = null;
       this.transitionTo('stopping');
-      this.setPendingAction('Stopping agent and cleaning up...');
-
-      // Abort active controller
       this.abortController?.abort();
-
-      // Unblock any pause await
-      if (this.resumeResolver) {
-        const resolve = this.resumeResolver;
-        this.resumeResolver = null;
-        resolve();
-      }
-
-      // Reject confirmation
-      if (this.pendingConfirmation) {
-        this.pendingConfirmation.resolve(false);
-        this.pendingConfirmation = null;
-      }
+      this.resumeResolver?.();
+      this.resumeResolver = null;
       return true;
     }
     return false;
   }
 
-  confirmStopped(): void {
-    if (canTransition(this.state, 'idle')) {
-      this.transitionTo('idle');
-    }
-    this.cleanup();
+  async stopAndWait(): Promise<void> {
+    if (!this.requestStop()) return;
+    await new Promise<void>(resolve => {
+      const unsubscribe = this.subscribe(state => {
+        if (state !== 'stopping') {
+          unsubscribe();
+          resolve();
+        }
+      });
+    });
   }
 
-  finishRun(success: boolean, _resultText?: string): void {
-    const targetState: AgentExecutionState = success ? 'completed' : 'error';
-    if (canTransition(this.state, targetState)) {
-      this.transitionTo(targetState);
-    } else if (canTransition(this.state, 'idle')) {
-      this.transitionTo('idle');
-    }
+  confirmStopped(): void {
+    if (!this.isStopping()) return;
     this.cleanup();
+    this.transitionTo('idle');
+  }
+
+  finishRun(success: boolean): void {
+    const target = success ? 'completed' : 'error';
+    if (!canTransition(this.state, target)) return;
+    this.cleanup();
+    this.transitionTo(target);
   }
 
   /**
@@ -261,12 +259,11 @@ export class AgentExecutionStateMachine {
   }
 
   async requestUserConfirmation(message: string): Promise<boolean> {
-    this.requestPause();
+    if (!this.requestPause() || this.pendingConfirmation) return false;
     this.confirmPaused();
-    this.setPendingAction(`Confirmation required: ${message}`);
-
     return new Promise<boolean>((resolve) => {
       this.pendingConfirmation = { message, resolve };
+      this.setPendingAction(`Confirmation required: ${message}`);
     });
   }
 
@@ -288,9 +285,9 @@ export class AgentExecutionStateMachine {
   }
 
   reset(): void {
-    this.state = 'idle';
+    this.abortController?.abort();
     this.cleanup();
-    this.notify('idle');
+    this.transitionTo('idle');
   }
 
   subscribe(listener: (state: AgentExecutionState, prev: AgentExecutionState) => void): () => void {
@@ -305,6 +302,10 @@ export class AgentExecutionStateMachine {
   }
 
   private cleanup(): void {
+    this.pendingConfirmation?.resolve(false);
+    this.msgId = null;
+    this.tabId = null;
+    this.goal = null;
     this.runId = null;
     this.pendingAction = null;
     this.abortController = null;

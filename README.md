@@ -43,6 +43,8 @@ npm run build
 - **Frontend dev**: `npm run dev`
 - **Build**: `npm run build`
 - **Tauri build**: Build configured in `src-tauri/`
+- Command for starting the desktop app: "npm run tauri dev"
+- & 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation 
 
 ## Recommended IDE Setup
 

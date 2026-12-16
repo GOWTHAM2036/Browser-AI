@@ -6,9 +6,11 @@ import { Sparkles, Bug, X, Settings as SettingsIcon } from 'lucide-react';
 import { getActiveProvider, getApiKey } from '../services/ai';
 import { dbGetChatHistory, dbAddChatMessage, dbClearChatHistory } from '../services/db';
 import { Message, AgentStepItem, AgentMessageData } from '../types';
-import { runAgentLoop, cancelActiveAgentRun } from '../services/agent/agentLoop';
-import { runAutoQuizSolver, cancelActiveQuizRun } from '../services/agent/quizSolver';
+import { runAgentLoop } from '../services/agent/agentLoop';
+import { runAutoQuizSolver } from '../services/agent/quizSolver';
 import { globalAgentStateMachine } from '../services/agent/executionStateMachine';
+import { useAgentExecutionStore } from '../store/agentExecutionStore';
+import { finishMessage, restoreMessage } from '../services/agent/messageState';
 import hljs from 'highlight.js';
 import 'highlight.js/styles/github-dark.css';
 
@@ -109,7 +111,7 @@ export const SidePanel: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
-  const [isAgentRunning, setIsAgentRunning] = useState(false);
+  const isAgentRunning = useAgentExecutionStore(state => state.runId !== null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showDebugDrawer, setShowDebugDrawer] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -119,33 +121,33 @@ export const SidePanel: React.FC = () => {
   const [debugParsedJson, setDebugParsedJson] = useState<any>(null);
   const [debugErrors, setDebugErrors] = useState<string[]>([]);
 
-  // Refs for task cancellation and pause states by message ID
-  const agentCancelRef = useRef<Record<string, boolean>>({});
-  const agentPausedRef = useRef<Record<string, boolean>>({});
-
-  // Load chat history when active tab changes
+  // Keep the originating conversation visible while the agent switches tabs.
+  const [conversationTab, setConversationTab] = useState(activeTabId);
   useEffect(() => {
-    if (activeTabId) {
-      dbGetChatHistory(activeTabId).then(history => {
-        const loadedMessages: Message[] = history.map(msg => {
-          if (msg.content.startsWith('__AGENT_DATA__:')) {
-            try {
-              const data = JSON.parse(msg.content.substring('__AGENT_DATA__:'.length));
-              return {
-                ...msg,
-                messageType: 'agent' as const,
-                agentData: data
-              };
-            } catch (e) {}
-          }
-          return {
-            ...msg,
-            messageType: 'chat' as const
-          };
-        });
-        setMessages(loadedMessages);
+    if (!activeTabId || globalAgentStateMachine.getRunId()) return;
+    setConversationTab(activeTabId);
+    let cancelled = false;
+    dbGetChatHistory(activeTabId).then(history => {
+      if (cancelled || globalAgentStateMachine.getRunId()) return;
+      const loadedMessages: Message[] = history.map(msg => {
+        if (msg.content.startsWith('__AGENT_DATA__:')) {
+          try {
+            const data = JSON.parse(msg.content.substring('__AGENT_DATA__:'.length));
+            return {
+              ...msg,
+              messageType: 'agent' as const,
+              agentData: restoreMessage(data)
+            };
+          } catch (e) {}
+        }
+        return {
+          ...msg,
+          messageType: 'chat' as const
+        };
       });
-    }
+      setMessages(loadedMessages);
+    });
+    return () => { cancelled = true; };
   }, [activeTabId]);
 
   // Listen for global "Ask AI" event from Omnibox
@@ -158,7 +160,7 @@ export const SidePanel: React.FC = () => {
     };
     window.addEventListener('aria-ask-ai', handleAskAiEvent);
     return () => window.removeEventListener('aria-ask-ai', handleAskAiEvent);
-  }, [activeTabId, isGenerating, isAgentRunning]);
+  }, [activeTabId, conversationTab, isGenerating, isAgentRunning]);
 
   // Syntax highlighting for markdown code blocks
   useEffect(() => {
@@ -202,256 +204,53 @@ export const SidePanel: React.FC = () => {
 
 
 
-  // Autonomous Agent Loop embedded in single chat interface
-  const runAgentForMessage = async (msgId: string, goal: string) => {
-    if (!activeTabId || !goal.trim()) return;
-
-    cancelActiveAgentRun();
-    setIsAgentRunning(true);
-    agentCancelRef.current[msgId] = false;
-    agentPausedRef.current[msgId] = false;
-
-    let timeline: AgentStepItem[] = [];
-    let logs: string[] = [];
-
-    const updateMessageState = (updates: Partial<AgentMessageData>) => {
-      setMessages(prev => prev.map(m => {
-        if (m.id !== msgId || !m.agentData) return m;
-        return {
-          ...m,
-          agentData: {
-            ...m.agentData,
-            ...updates
-          }
-        };
-      }));
-    };
-
-    try {
-      await runAgentLoop(
-        goal,
-        activeTabId,
-        settings,
-        {
-          onStatusUpdate: (status, currentStep) => {
-            updateMessageState({ status, currentStep, running: true });
-          },
-          onTimelineUpdate: (item) => {
-            const existingIdx = timeline.findIndex(it => it.id === item.id);
-            if (existingIdx >= 0) {
-              timeline[existingIdx] = item;
-            } else {
-              timeline = [...timeline, item];
-            }
-            updateMessageState({ timeline: [...timeline] });
-          },
-          onLog: (logStr) => {
-            logs = [...logs, logStr];
-            updateMessageState({ logs: [...logs] });
-          },
-          onDebugData: (rawLlm, parsedJson) => {
-            setDebugRawLlm(rawLlm);
-            setDebugParsedJson(parsedJson);
-          },
-          onFinish: async (result, success) => {
-            updateMessageState({
-              running: false,
-              status: success ? 'Completed' : 'Finished',
-              result: result
-            });
-            setIsAgentRunning(false);
-
-            // Save final message state to DB
-            setMessages(currentMessages => {
-              const finalMsg = currentMessages.find(m => m.id === msgId);
-              if (finalMsg && finalMsg.agentData) {
-                const serializedContent = '__AGENT_DATA__:' + JSON.stringify(finalMsg.agentData);
-                dbAddChatMessage({
-                  tab_id: activeTabId,
-                  role: 'assistant',
-                  content: serializedContent,
-                  provider: settings.aiProvider,
-                  model: settings.aiModel || ''
-                });
-              }
-              return currentMessages;
-            });
-          },
-          isCancelled: () => !!agentCancelRef.current[msgId],
-          isPaused: () => !!agentPausedRef.current[msgId],
-          navigateActiveTab,
-          addTab,
-          setActiveTabId,
-          getTabs: () => useBrowserStore.getState().tabs,
-          getActiveTabId: () => useBrowserStore.getState().activeTabId
-        }
-      );
-    } catch (err: any) {
-      console.error('[AGENT TRACE] ERROR in runAgentForMessage:', err);
-      updateMessageState({
-        running: false,
-        status: `Error: ${err.message || String(err)}`
-      });
-    } finally {
-      setIsAgentRunning(false);
-    }
-  };
-
-  // Dedicated Quiz & Assessment Solver Runner
-  const runQuizSolverForMessage = async (msgId: string, _goal?: string) => {
+  const runAgentForMessage = async (msgId: string, initial: AgentMessageData, quiz: boolean) => {
     if (!activeTabId) return;
 
-    cancelActiveQuizRun();
-    cancelActiveAgentRun();
-    setIsAgentRunning(true);
-    agentCancelRef.current[msgId] = false;
-    agentPausedRef.current[msgId] = false;
-
-    let timeline: AgentStepItem[] = [];
-    let logs: string[] = [];
-
-    const updateMessageState = (updates: Partial<AgentMessageData>) => {
-      setMessages(prev => prev.map(m => {
-        if (m.id !== msgId || !m.agentData) return m;
-        return {
-          ...m,
-          agentData: {
-            ...m.agentData,
-            ...updates
-          }
-        };
-      }));
+    // Keep one immutable snapshot for React and persistence, even when updates are batched.
+    let data = initial;
+    const update = (next: AgentMessageData) => {
+      data = next;
+      setMessages(prev => prev.map(m => m.id === msgId ? { ...m, agentData: next } : m));
+    };
+    const callbacks = {
+      msgId,
+      onStatusUpdate: (status: string, currentStep: number) => update({ ...data, status, currentStep }),
+      onTimelineUpdate: (item: AgentStepItem) => {
+        const timeline = [...data.timeline];
+        const index = timeline.findIndex(step => step.id === item.id);
+        if (index === -1) timeline.push(item);
+        else timeline[index] = item;
+        update({ ...data, timeline });
+      },
+      onLog: (log: string) => update({ ...data, logs: [...data.logs, log] }),
+      onFinish: (result: string, success: boolean, stopped = false) => {
+        const final = finishMessage(data, stopped ? 'idle' : success ? 'completed' : 'error', result);
+        update(final);
+        void dbAddChatMessage({
+          tab_id: conversationTab ?? activeTabId,
+          role: 'assistant',
+          content: '__AGENT_DATA__:' + JSON.stringify(final),
+          provider: settings.aiProvider,
+          model: settings.aiModel || ''
+        });
+      }
     };
 
-    try {
-      await runAutoQuizSolver(
-        activeTabId,
-        settings,
-        {
-          onStatusUpdate: (status, currentStep) => {
-            updateMessageState({ status, currentStep, running: true });
-          },
-          onTimelineUpdate: (item) => {
-            const existingIdx = timeline.findIndex(it => it.id === item.id);
-            if (existingIdx >= 0) {
-              timeline[existingIdx] = item;
-            } else {
-              timeline = [...timeline, item];
-            }
-            updateMessageState({ timeline: [...timeline] });
-          },
-          onLog: (logStr) => {
-            logs = [...logs, logStr];
-            updateMessageState({ logs: [...logs] });
-          },
-          onFinish: async (result, success) => {
-            updateMessageState({
-              running: false,
-              status: success ? 'Completed' : 'Finished',
-              result: result
-            });
-            setIsAgentRunning(false);
-
-            setMessages(currentMessages => {
-              const finalMsg = currentMessages.find(m => m.id === msgId);
-              if (finalMsg && finalMsg.agentData) {
-                const serializedContent = '__AGENT_DATA__:' + JSON.stringify(finalMsg.agentData);
-                dbAddChatMessage({
-                  tab_id: activeTabId,
-                  role: 'assistant',
-                  content: serializedContent,
-                  provider: settings.aiProvider,
-                  model: settings.aiModel || ''
-                });
-              }
-              return currentMessages;
-            });
-          },
-          isCancelled: () => !!agentCancelRef.current[msgId],
-          isPaused: () => !!agentPausedRef.current[msgId]
-        }
-      );
-    } catch (err: any) {
-      console.error('[QUIZ TRACE] ERROR in runQuizSolverForMessage:', err);
-      updateMessageState({
-        running: false,
-        status: `Error: ${err.message || String(err)}`
-      });
-    } finally {
-      setIsAgentRunning(false);
-    }
-  };
-
-  const pauseAgent = (msgId: string) => {
-    agentPausedRef.current[msgId] = true;
-    globalAgentStateMachine.requestPause();
-    setMessages(prev => prev.map(m => m.id === msgId && m.agentData ? {
-      ...m,
-      agentData: {
-        ...m.agentData,
-        paused: true,
-        executionState: 'pausing',
-        status: 'Pausing...'
-      }
-    } : m));
-  };
-
-  const resumeAgent = (msgId: string) => {
-    agentPausedRef.current[msgId] = false;
-    globalAgentStateMachine.requestResume();
-    setMessages(prev => prev.map(m => m.id === msgId && m.agentData ? {
-      ...m,
-      agentData: {
-        ...m.agentData,
-        paused: false,
-        executionState: 'running',
-        status: 'Resuming...'
-      }
-    } : m));
-  };
-
-  const stopAgent = (msgId: string) => {
-    agentCancelRef.current[msgId] = true;
-    globalAgentStateMachine.requestStop();
-    cancelActiveAgentRun();
-    cancelActiveQuizRun();
-    setIsAgentRunning(false);
-    setMessages(prev => prev.map(m => m.id === msgId && m.agentData ? {
-      ...m,
-      agentData: {
-        ...m.agentData,
-        running: false,
-        executionState: 'stopping',
-        status: 'Stopping...'
-      }
-    } : m));
-  };
-
-  // Keep chat message agentData in sync with centralized state machine
-  useEffect(() => {
-    const unsub = globalAgentStateMachine.subscribe((state) => {
-      const activeMsgId = globalAgentStateMachine.getMsgId();
-      const pendingAction = globalAgentStateMachine.getPendingAction();
-
-      setIsAgentRunning(['running', 'pausing', 'paused', 'stopping'].includes(state));
-
-      setMessages(prev => prev.map(m => {
-        if (!m.agentData) return m;
-        if (activeMsgId && m.id !== activeMsgId && !m.agentData.running) return m;
-        return {
-          ...m,
-          agentData: {
-            ...m.agentData,
-            executionState: state,
-            pendingAction: pendingAction || undefined,
-            paused: state === 'paused' || state === 'pausing',
-            running: ['running', 'pausing', 'paused', 'stopping'].includes(state)
-          }
-        };
-      }));
+    if (quiz) return runAutoQuizSolver(activeTabId, settings, callbacks);
+    return runAgentLoop(initial.goal, activeTabId, settings, {
+      ...callbacks,
+      onDebugData: (rawLlm, parsedJson) => {
+        setDebugRawLlm(rawLlm);
+        setDebugParsedJson(parsedJson);
+      },
+      navigateActiveTab,
+      addTab,
+      setActiveTabId,
+      getTabs: () => useBrowserStore.getState().tabs,
+      getActiveTabId: () => useBrowserStore.getState().activeTabId
     });
-    return unsub;
-  }, []);
+  };
 
   // Single Unified Submission Handler
   const handleSendMessage = async (textToSend?: string) => {
@@ -466,17 +265,12 @@ export const SidePanel: React.FC = () => {
       return;
     }
 
-    if (isGenerating || isAgentRunning) {
-      console.log('[AGENT TRACE] Cancelling previous agent run to execute new request');
-      cancelActiveAgentRun();
-      cancelActiveQuizRun();
-      setIsAgentRunning(false);
-      setIsGenerating(false);
-    }
+    if (globalAgentStateMachine.getRunId()) await globalAgentStateMachine.stopAndWait();
+    if (isGenerating) setIsGenerating(false);
 
     // Add user message to state & DB
     const userMsg = await dbAddChatMessage({
-      tab_id: activeTabId,
+      tab_id: conversationTab ?? activeTabId,
       role: 'user',
       content: text,
       provider: settings.aiProvider,
@@ -488,71 +282,37 @@ export const SidePanel: React.FC = () => {
     const intent = detectUserIntent(text);
     console.log('[AGENT TRACE] SUBMIT_HANDLER', { type: intent.type, goal: intent.goal || text });
 
-    if (intent.type === 'quiz') {
-      // 0. Dedicated Quiz & Assessment Solver Task
-      const assistantMsgId = crypto.randomUUID();
-      console.log('[QUIZ TRACE] QUIZ_TASK_CREATED', { msgId: assistantMsgId, goal: intent.goal || text });
-
-      const initialAgentData: AgentMessageData = {
-        goal: 'Auto Solve Assessment / Quiz',
-        status: 'Starting Quiz Auto-Solver...',
+    if (intent.type === 'quiz' || intent.type === 'agent') {
+      const quiz = intent.type === 'quiz';
+      const agentData: AgentMessageData = {
+        goal: quiz ? 'Auto Solve Assessment / Quiz' : intent.goal || text,
+        status: quiz ? 'Starting Quiz Auto-Solver...' : 'Initializing browser agent...',
         running: true,
         paused: false,
         currentStep: 0,
         timeline: [],
         logs: []
       };
-
       const agentMsg: Message = {
-        id: assistantMsgId,
-        tab_id: activeTabId,
+        id: crypto.randomUUID(),
+        tab_id: conversationTab ?? activeTabId,
         role: 'assistant',
         content: text,
         provider: settings.aiProvider,
         model: settings.aiModel || '',
         created_at: Date.now(),
         messageType: 'agent',
-        agentData: initialAgentData
+        agentData
       };
-
       setMessages(prev => [...prev, agentMsg]);
-      runQuizSolverForMessage(assistantMsgId, intent.goal || text);
-    } else if (intent.type === 'agent') {
-      // 1. Web Automation Agent Task
-      const assistantMsgId = crypto.randomUUID();
-      console.log('[AGENT TRACE] TASK_CREATED', { msgId: assistantMsgId, goal: intent.goal || text });
-
-      const initialAgentData: AgentMessageData = {
-        goal: intent.goal || text,
-        status: 'Initializing browser agent...',
-        running: true,
-        paused: false,
-        currentStep: 0,
-        timeline: [],
-        logs: []
-      };
-
-      const agentMsg: Message = {
-        id: assistantMsgId,
-        tab_id: activeTabId,
-        role: 'assistant',
-        content: text,
-        provider: settings.aiProvider,
-        model: settings.aiModel || '',
-        created_at: Date.now(),
-        messageType: 'agent',
-        agentData: initialAgentData
-      };
-
-      setMessages(prev => [...prev, agentMsg]);
-      runAgentForMessage(assistantMsgId, intent.goal || text);
+      await runAgentForMessage(agentMsg.id, agentData, quiz);
     } else if (intent.type === 'intel') {
       // 2. Page Intelligence Task
       setIsGenerating(true);
       const tempAssistantId = crypto.randomUUID();
       setMessages(prev => [...prev, {
         id: tempAssistantId,
-        tab_id: activeTabId,
+        tab_id: conversationTab ?? activeTabId,
         role: 'assistant',
         content: '',
         provider: settings.aiProvider,
@@ -590,7 +350,7 @@ export const SidePanel: React.FC = () => {
         }
 
         const assistantMsg = await dbAddChatMessage({
-          tab_id: activeTabId,
+          tab_id: conversationTab ?? activeTabId,
           role: 'assistant',
           content: streamText,
           provider: settings.aiProvider,
@@ -608,7 +368,7 @@ export const SidePanel: React.FC = () => {
       const tempAssistantId = crypto.randomUUID();
       setMessages(prev => [...prev, {
         id: tempAssistantId,
-        tab_id: activeTabId,
+        tab_id: conversationTab ?? activeTabId,
         role: 'assistant',
         content: '',
         provider: settings.aiProvider,
@@ -636,7 +396,7 @@ export const SidePanel: React.FC = () => {
         }
 
         const assistantMsg = await dbAddChatMessage({
-          tab_id: activeTabId,
+          tab_id: conversationTab ?? activeTabId,
           role: 'assistant',
           content: streamText,
           provider: settings.aiProvider,
@@ -658,8 +418,8 @@ export const SidePanel: React.FC = () => {
   };
 
   const handleClearHistory = async () => {
-    if (activeTabId && confirm('Clear chat history?')) {
-      await dbClearChatHistory(activeTabId);
+    if (conversationTab && confirm('Clear chat history?')) {
+      await dbClearChatHistory(conversationTab);
       setMessages([]);
     }
   };
@@ -741,9 +501,6 @@ export const SidePanel: React.FC = () => {
           isGenerating={isGenerating}
           isAgentRunning={isAgentRunning}
           onSendMessage={handleSendMessage}
-          onPauseAgent={pauseAgent}
-          onResumeAgent={resumeAgent}
-          onStopAgent={stopAgent}
           onClearHistory={handleClearHistory}
           onCopyMessage={handleCopy}
           copiedId={copiedId}

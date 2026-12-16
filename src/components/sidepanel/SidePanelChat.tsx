@@ -29,9 +29,6 @@ interface SidePanelChatProps {
   isGenerating: boolean;
   isAgentRunning: boolean;
   onSendMessage: (text?: string) => Promise<void>;
-  onPauseAgent: (msgId: string) => void;
-  onResumeAgent: (msgId: string) => void;
-  onStopAgent: (msgId: string) => void;
   onClearHistory: () => void;
   onCopyMessage: (text: string, id: string) => void;
   copiedId: string | null;
@@ -46,9 +43,6 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
   isGenerating,
   isAgentRunning,
   onSendMessage,
-  onPauseAgent,
-  onResumeAgent,
-  onStopAgent,
   onClearHistory,
   onCopyMessage,
   copiedId,
@@ -56,8 +50,8 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
   providerName
 }) => {
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
-  const confirmationMessage = useAgentExecutionStore(s => s.confirmationMessage);
-  const respondConfirmation = useAgentExecutionStore(s => s.respondConfirmation);
+  const execution = useAgentExecutionStore();
+  const { confirmationMessage, respondConfirmation, pause, resume, stop } = execution;
 
   const toggleLogs = (msgId: string) => {
     setExpandedLogs(prev => ({ ...prev, [msgId]: !prev[msgId] }));
@@ -147,15 +141,13 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
 
             // Embedded Agent Card
             if (isAgent && msg.agentData) {
-              const { goal, status, running, paused, executionState, pendingAction, currentStep, timeline, logs, result } = msg.agentData;
+              const { goal, status, currentStep, timeline, logs, result } = msg.agentData;
               const showLogs = expandedLogs[msg.id] || false;
-
-              // Resolve effective state
-              const effectiveState: AgentExecutionState =
-                executionState ||
-                (running ? (paused ? 'paused' : 'running') : (status?.toLowerCase().includes('error') ? 'error' : 'completed'));
-
-              const isExecutionActive = ['running', 'pausing', 'paused', 'stopping'].includes(effectiveState);
+              const isExecutionActive = execution.runId !== null && execution.msgId === msg.id;
+              const effectiveState: AgentExecutionState = isExecutionActive
+                ? execution.executionState
+                : msg.agentData.executionState ?? 'idle';
+              const pendingAction = isExecutionActive ? execution.pendingAction : null;
 
               return (
                 <div key={msg.id} className="flex flex-col items-start w-full">
@@ -184,7 +176,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                            effectiveState === 'stopping' ? 'Stopping...' :
                            effectiveState === 'completed' ? 'Completed' :
                            effectiveState === 'error' ? 'Error' :
-                           'Finished'}
+                           'Stopped'}
                         </span>
                       </div>
 
@@ -195,14 +187,14 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                           {effectiveState === 'running' && (
                             <>
                               <button
-                                onClick={() => onPauseAgent(msg.id)}
+                                onClick={() => pause()}
                                 className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 transition-all cursor-pointer"
                                 title="Pause Task"
                               >
                                 <Pause size={11} fill="currentColor" />
                               </button>
                               <button
-                                onClick={() => onStopAgent(msg.id)}
+                                onClick={() => stop()}
                                 className="p-1 rounded bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
                                 title="Stop Task"
                               >
@@ -222,7 +214,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                                 <RefreshCw size={11} className="animate-spin text-amber-400" />
                               </button>
                               <button
-                                onClick={() => onStopAgent(msg.id)}
+                                onClick={() => stop()}
                                 className="p-1 rounded bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
                                 title="Stop Task"
                               >
@@ -235,7 +227,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                           {effectiveState === 'paused' && (
                             <>
                               <button
-                                onClick={() => onResumeAgent(msg.id)}
+                                onClick={() => resume()}
                                 className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
                                 title="Resume Task"
                               >
@@ -243,7 +235,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                                 <span>Resume</span>
                               </button>
                               <button
-                                onClick={() => onStopAgent(msg.id)}
+                                onClick={() => stop()}
                                 className="p-1 rounded bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800/50 transition-all cursor-pointer"
                                 title="Stop Task"
                               >
@@ -307,7 +299,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                     {/* Live Status */}
                     {status && (
                       <div className="flex items-center gap-2 text-[11px] text-slate-300">
-                        {running && !paused && <RefreshCw size={12} className="animate-spin text-purple-400" />}
+                        {isExecutionActive && effectiveState === 'running' && <RefreshCw size={12} className="animate-spin text-purple-400" />}
                         <span className="font-mono text-purple-300 truncate">{status}</span>
                         {currentStep > 0 && (
                           <span className="ml-auto text-[9px] font-mono text-slate-500 bg-slate-800 px-1.5 py-0.5 rounded">
@@ -345,8 +337,12 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
 
                     {/* Final Result Card */}
                     {result && (
-                      <div className="bg-gradient-to-r from-emerald-950/40 to-slate-900 p-2.5 rounded-xl border border-emerald-700/50 text-xs text-emerald-200">
-                        <div className="font-semibold text-emerald-400 text-[10px] uppercase mb-0.5 tracking-wider">Final Result</div>
+                      <div className={`p-2.5 rounded-xl border text-xs ${
+                        effectiveState === 'completed' ? 'bg-emerald-950/40 border-emerald-700/50 text-emerald-200' :
+                        effectiveState === 'error' ? 'bg-red-950/40 border-red-700/50 text-red-200' :
+                        'bg-slate-950/40 border-slate-700 text-slate-300'
+                      }`}>
+                        <div className="font-semibold text-[10px] uppercase mb-0.5 tracking-wider">Final Result</div>
                         <div className="leading-relaxed">{result}</div>
                       </div>
                     )}
