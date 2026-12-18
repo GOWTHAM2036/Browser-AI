@@ -1,12 +1,30 @@
+import { delay } from './delay';
+import { geminiModels, geminiResponse } from './gemini';
+import { readChatStream } from './sse';
+import { apiBaseUrl, discoverModels } from './modelCatalog';
 import { invoke } from '@tauri-apps/api/core';
 import { fetch } from '@tauri-apps/plugin-http';
 
+function withScreenshot(messages: { role: string; content: string }[], image?: string) {
+  if (!image) return messages;
+  return messages.map((message, index) => index === messages.length - 1 ? {
+    role: message.role,
+    content: [
+      { type: 'text', text: message.content },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,' + image } }
+    ]
+  } : message);
+}
+
 export interface ChatOptions {
+  screenshotPng?: string;
   signal?: AbortSignal;
   model: string;
   apiKey?: string;
   baseUrl?: string;
+  fallbackModel?: string;
   onProgress?: (status: string) => void;
+  onModelResolved?: (model: string) => void;
 }
 
 export interface AIProvider {
@@ -40,41 +58,6 @@ export async function deleteApiKey(providerId: string): Promise<void> {
     await invoke('delete_credential', { service: 'aria-ai-keys', username: providerId });
   } catch {}
   localStorage.removeItem(`aria_key_${providerId}`);
-}
-
-// Helper to parse SSE streams
-async function* parseSSEResponse(reader: ReadableStreamDefaultReader<Uint8Array>): AsyncIterableIterator<string> {
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed === 'data: [DONE]') continue;
-
-        if (trimmed.startsWith('data: ')) {
-          try {
-            const data = JSON.parse(trimmed.slice(6));
-            const choice = data.choices?.[0];
-            const content = choice?.delta?.content || choice?.text || '';
-            if (content) yield content;
-          } catch (e) {
-            // Ignore parsing errors for partial lines
-          }
-        }
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
 }
 
 // === OLLAMA PROVIDER ===
@@ -187,29 +170,7 @@ export class OllamaProvider implements AIProvider {
       throw new Error(`Ollama chat error: ${detail}`);
     }
 
-    if (res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const line of lines) {
-            if (line.trim()) {
-              const data = JSON.parse(line);
-              const content = data.message?.content || '';
-              if (content) yield content;
-            }
-          }
-        }
-      } finally {
-        reader.releaseLock();
-      }
-    }
+    yield* readChatStream(res.body, 'ollama');
   }
 }
 
@@ -269,9 +230,7 @@ export class LMStudioProvider implements AIProvider {
       throw new Error(`LM Studio chat error: ${detail}`);
     }
 
-    if (res.body) {
-      yield* parseSSEResponse(res.body.getReader());
-    }
+    yield* readChatStream(res.body);
   }
 }
 
@@ -304,19 +263,18 @@ export class OpenAIProvider implements AIProvider {
       },
       body: JSON.stringify({
         model: options.model,
-        messages,
+        messages: withScreenshot(messages, options.screenshotPng),
         stream: true
       })
     });
 
     if (!res.ok) {
+      if (options.screenshotPng) throw new Error('Image request rejected (' + res.status + ').');
       const errText = await res.text();
       throw new Error(`OpenAI error: ${res.statusText} - ${errText}`);
     }
 
-    if (res.body) {
-      yield* parseSSEResponse(res.body.getReader());
-    }
+    yield* readChatStream(res.body);
   }
 }
 
@@ -363,34 +321,7 @@ export class AnthropicProvider implements AIProvider {
       throw new Error(`Anthropic error: ${res.statusText} - ${errText}`);
     }
 
-    if (res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (trimmed.startsWith('data: ')) {
-              try {
-                const data = JSON.parse(trimmed.slice(6));
-                if (data.type === 'content_block_delta') {
-                  const content = data.delta?.text || '';
-                  if (content) yield content;
-                }
-              } catch {}
-            }
-          }
-        }
-      } finally {
-        reader.releaseLock();
-      }
-    }
+    yield* readChatStream(res.body, 'anthropic');
   }
 }
 
@@ -399,7 +330,6 @@ export class GeminiProvider implements AIProvider {
   id = 'gemini';
   name = 'Google Gemini';
   type: 'local' | 'cloud' = 'cloud';
-  private defaultModels = ['gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-1.5-flash'];
 
   async isAvailable(): Promise<boolean> {
     const key = await getApiKey(this.id);
@@ -407,117 +337,109 @@ export class GeminiProvider implements AIProvider {
   }
 
   async listModels(): Promise<string[]> {
-    return this.defaultModels;
+    return geminiModels(await getApiKey(this.id) || '');
   }
 
   async *chat(messages: { role: string; content: string }[], options: ChatOptions): AsyncIterableIterator<string> {
     const key = options.apiKey || (await getApiKey(this.id));
     if (!key) throw new Error('Gemini API Key not configured');
 
-    const modelName = options.model;
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?key=${key}&alt=sse`, {
-      signal: options.signal,
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: messages.map(m => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }]
-        }))
-      })
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Gemini error: ${res.statusText} - ${errText}`);
-    }
-
-    if (res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (trimmed.startsWith('data: ')) {
-              try {
-                const data = JSON.parse(trimmed.slice(6));
-                const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                if (text) yield text;
-              } catch (e) {
-                // Ignore parsing errors for incomplete lines
-              }
-            }
-          }
-        }
-      } finally {
-        reader.releaseLock();
-      }
-    }
+    const system = messages.filter(m => m.role === 'system').map(m => ({ text: m.content }));
+    const res = await geminiResponse(key, options.model, JSON.stringify({
+      systemInstruction: system.length ? { parts: system } : undefined,
+      contents: messages.filter(m => m.role !== 'system').map(m => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }]
+      }))
+    }), options.signal, options.onModelResolved);
+    yield* readChatStream(res.body, 'gemini');
   }
 }
 
 // === CUSTOM OPENAI COMPATIBLE ===
+export function previewCustomModels(base: string, key: string) {
+  return discoverModels(base, key, fetch);
+}
+
+// Keep one retry inside the agent's existing first-token deadline. A provider
+// asking for a longer pause should not be retried earlier than requested.
+const transientErrors = new Set([408, 500, 502, 503, 504]);
+const maxRetryWaitMs = 8000;
+
+function retryWaitMs(response: Response): number {
+  const value = response.headers.get('Retry-After')?.trim();
+  if (value) {
+    if (/^\d+$/.test(value)) return Number(value) * 1000;
+    const time = Date.parse(value);
+    if (Number.isFinite(time)) return Math.max(0, time - Date.now());
+  }
+  return 800 + Math.floor(Math.random() * 400);
+}
+
+function customProviderError(status: number): Error {
+  const prefix = 'Custom provider (HTTP ' + status + '). ';
+  if (transientErrors.has(status)) {
+    return new Error(prefix + 'Still unavailable after one retry. Try later or change models in Settings → AI Providers.');
+  }
+  if (status === 429) return new Error(prefix + 'Rate limit reached. Wait for the reset or check your quota.');
+  if (status === 401 || status === 403) return new Error(prefix + 'Check your API key and model permissions.');
+  return new Error(prefix + 'Check the base URL and selected model.');
+}
+
 export class CustomOpenAIProvider implements AIProvider {
   id = 'custom';
   name = 'Custom OpenAI-Compatible';
   type: 'local' | 'cloud' = 'cloud';
 
   async isAvailable(): Promise<boolean> {
-    const key = await getApiKey(this.id);
-    const baseUrl = localStorage.getItem('aria_custom_url');
-    return !!key && !!baseUrl;
+    return this.listModels().then(models => models.length > 0, () => false);
   }
 
   async listModels(): Promise<string[]> {
-    const baseUrl = localStorage.getItem('aria_custom_url');
-    const key = await getApiKey(this.id);
-    if (!baseUrl) return [];
-    try {
-      const res = await fetch(`${baseUrl}/models`, {
-        headers: key ? { Authorization: `Bearer ${key}` } : {}
-      });
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data.data?.map((m: any) => m.id) || [];
-    } catch {
-      return [];
-    }
+    return discoverModels(localStorage.getItem('aria_custom_url') || '', await getApiKey(this.id) || '', fetch);
   }
 
   async *chat(messages: { role: string; content: string }[], options: ChatOptions): AsyncIterableIterator<string> {
     const key = options.apiKey || (await getApiKey(this.id));
-    const baseUrl = options.baseUrl || localStorage.getItem('aria_custom_url');
-    if (!baseUrl) throw new Error('Custom Base URL not configured');
+    const baseUrl = apiBaseUrl(options.baseUrl || localStorage.getItem('aria_custom_url') || '');
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      signal: options.signal,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(key ? { Authorization: `Bearer ${key}` } : {})
-      },
-      body: JSON.stringify({
-        model: options.model,
-        messages,
-        stream: true
-      })
-    });
+    const { signal, onProgress } = options;
+    const request = (model: string) => {
+      signal?.throwIfAborted();
+      return fetch(baseUrl + '/chat/completions', {
+        signal,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(key ? { Authorization: 'Bearer ' + key } : {})
+        },
+        body: JSON.stringify({ model, messages, stream: true })
+      });
+    };
 
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Custom OpenAI error: ${res.statusText} - ${errText}`);
+    let model = options.model;
+    let response = await request(model);
+    // Retry rejected requests only. Never restart a stream or replay a browser action.
+    if (transientErrors.has(response.status)) {
+      void response.body?.cancel().catch(() => {});
+      signal?.throwIfAborted();
+      const waitMs = retryWaitMs(response);
+      if (waitMs > maxRetryWaitMs) {
+        throw new Error('Custom provider (HTTP ' + response.status + ') requested a longer wait. Try again later.');
+      }
+      model = options.fallbackModel?.trim() || options.model;
+      const target = model === options.model ? 'the same model' : 'backup model ' + model;
+      onProgress?.('Provider busy (HTTP ' + response.status + '). Retrying once with ' + target + ' in ' + Math.ceil(waitMs / 1000) + 's…');
+      await delay(waitMs, signal);
+      response = await request(model);
     }
-
-    if (res.body) {
-      yield* parseSSEResponse(res.body.getReader());
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw customProviderError(response.status);
     }
+    signal?.throwIfAborted();
+    yield* readChatStream(response.body);
+    if (model !== options.model) options.onModelResolved?.(model);
   }
 }
 
@@ -573,6 +495,9 @@ export class OpenRouterProvider implements AIProvider {
 
     let modelToUse = options.model || 'openrouter/free';
     // If model name is from a local provider (like 'gemma3:4b', 'llama3', etc. with no slash) or dead endpoint, fix to openrouter/free
+    if (options.screenshotPng && (!modelToUse.includes('/') || modelToUse.includes('gemini-2.0-flash-exp'))) {
+      throw new Error('Choose a valid OpenRouter vision model.');
+    }
     if (!modelToUse.includes('/') || modelToUse.includes('gemini-2.0-flash-exp')) {
       modelToUse = 'openrouter/free';
     }
@@ -588,13 +513,13 @@ export class OpenRouterProvider implements AIProvider {
       },
       body: JSON.stringify({
         model: modelToUse,
-        messages,
+        messages: withScreenshot(messages, options.screenshotPng),
         stream: true
       })
     });
 
     // If specific model returned 400 (e.g. invalid model ID) or 404, fallback to openrouter/free
-    if (!res.ok && (res.status === 400 || res.status === 404) && modelToUse !== 'openrouter/free') {
+    if (!options.screenshotPng && !res.ok && (res.status === 400 || res.status === 404) && modelToUse !== 'openrouter/free') {
       console.warn(`[OpenRouter] Model ${modelToUse} returned ${res.status}. Falling back to openrouter/free...`);
       res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         signal: options.signal,
@@ -614,13 +539,18 @@ export class OpenRouterProvider implements AIProvider {
     }
 
     if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`OpenRouter error (${res.status}): ${res.statusText} - ${errText}`);
+      if (res.status === 429) {
+        const details = await res.json().catch(() => null);
+        const daily = details?.error?.metadata?.limit_source === 'openrouter_free_tier_daily' ||
+          String(details?.error?.message || '').includes('free-models-per-day');
+        throw new Error(daily
+          ? 'OpenRouter daily free quota exhausted. Wait for the reset or choose another provider in Settings → AI Providers.'
+          : 'OpenRouter rate limit reached. Try later or choose another provider in Settings → AI Providers.');
+      }
+      throw new Error('OpenRouter request failed (HTTP ' + res.status + '). Check the model and API key.');
     }
 
-    if (res.body) {
-      yield* parseSSEResponse(res.body.getReader());
-    }
+    yield* readChatStream(res.body);
   }
 }
 

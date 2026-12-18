@@ -70,6 +70,9 @@ const formatHumanStep = (item: AgentStepItem): { title: string; subtitle?: strin
   const targetText = item.target?.trim();
   if (normalized === 'done' || normalized === 'finish') return { title: baseLabel };
   if (item.status === 'error') return { title: resultText || 'Step failed' };
+  if (normalized === 'click' && targetText && !/^e\d+$/.test(targetText)) {
+    return { title: baseLabel, subtitle: targetText };
+  }
   if (resultText === 'Success' || /^e\d+$/.test(targetText || '')) return { title: baseLabel };
 
   if (resultText && resultText !== targetText) {
@@ -173,11 +176,15 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
   const input = React.useRef<HTMLTextAreaElement>(null);
   const busy = isGenerating || isAgentRunning;
   const followLatest = React.useRef(true);
+  const confirmationRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
-    if (followLatest.current || messages[messages.length - 1]?.role === 'user') {
+    if (confirmationMessage) confirmationRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [confirmationMessage]);
+  React.useEffect(() => {
+    if (!confirmationMessage && (followLatest.current || messages[messages.length - 1]?.role === 'user')) {
       messagesEndRef.current?.scrollIntoView({ block: 'nearest' });
     }
-  }, [messages, messagesEndRef]);
+  }, [messages, messagesEndRef, confirmationMessage]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-zinc-200">
@@ -361,6 +368,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                     {/* Consequential Action Confirmation Prompt */}
                     {confirmationMessage && isExecutionActive && (
                       <div
+                        ref={confirmationRef}
                         role="alertdialog"
                         aria-label="Confirmation required"
                         className="bg-amber-950/50 border border-amber-500/50 rounded-xl p-3 flex flex-col gap-2 text-xs"
@@ -377,7 +385,7 @@ export const SidePanelChat: React.FC<SidePanelChatProps> = ({
                             onClick={() => respondConfirmation(true)}
                             className="flex-1 bg-amber-600 hover:bg-amber-500 text-white font-semibold py-1.5 rounded-lg text-[10px] uppercase tracking-wider transition-colors cursor-pointer"
                           >
-                            Proceed
+                            {confirmationMessage.endsWith('Send this email now?') ? 'Send email' : 'Proceed'}
                           </MagneticButton>
                           <MagneticButton
                             onClick={() => respondConfirmation(false)}

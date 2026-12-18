@@ -107,4 +107,7 @@ export interface BrowserSettings {
   trackingProtection: boolean;
   aiProvider: string;
   aiModel: string;
+  customFallbackModel?: string;
+  visionFallback?: boolean;
+  visionModel?: string;
 }

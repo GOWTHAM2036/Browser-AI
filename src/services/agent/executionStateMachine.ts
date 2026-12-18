@@ -31,6 +31,9 @@ export function isConsequentialAction(
   action: AgentAction,
   targetName?: string
 ): { isConsequential: boolean; reason: string } {
+  if (action.action === 'click' && /\b(send|submit|publish|post|confirm)\b/i.test(targetName || '')) {
+    return { isConsequential: true, reason: 'This may send a message or submit a form.' };
+  }
   const dangerousPatterns = [
     /\b(buy|purchase|checkout|pay|payment|order|place\s+order)\b/i,
     /\b(delete|remove|destroy|drop|wipe|erase|terminate)\b/i,
@@ -40,7 +43,8 @@ export function isConsequentialAction(
   ];
 
   let testStr = '';
-  if ('text' in action && action.text) testStr += ' ' + action.text;
+  const writingEmail = action.action === 'type' && /^(message body|subject|to recipients)$/i.test(targetName?.trim() || '');
+  if (!writingEmail && 'text' in action && action.text) testStr += ' ' + action.text;
   if ('url' in action && action.url) testStr += ' ' + action.url;
   if ('key' in action && action.key) testStr += ' ' + action.key;
   if (targetName) testStr += ' ' + targetName;

@@ -2,7 +2,9 @@ import { MagneticButton } from './MagneticButton';
 import React, { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useBrowserStore } from '../store/browserStore';
-import { saveApiKey, getApiKey, deleteApiKey, providers, getActiveProvider } from '../services/ai';
+import { saveApiKey, getApiKey, deleteApiKey, providers, getActiveProvider, previewCustomModels } from '../services/ai';
+import { geminiModels } from '../services/gemini';
+import { apiBaseUrl, nvidiaBaseUrl } from '../services/modelCatalog';
 import { dbClearHistory, dbClearTabs } from '../services/db';
 import { Settings, Cpu, Palette, Shield, Keyboard, Check, AlertCircle, RefreshCw, Camera, Mic, Video, Volume2, Eye, EyeOff } from 'lucide-react';
 
@@ -82,6 +84,7 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [customUrlInput, setCustomUrlInput] = useState('');
+  const [fallbackModel, setFallbackModel] = useState('');
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState(settings.aiModel || '');
   
@@ -157,78 +160,77 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     };
   }, []);
 
-  // Load API key when selected provider changes
-  useEffect(() => {
-    getApiKey(selectedProviderId).then(key => {
-      setApiKeyInput(key || '');
-    });
-    
-    if (selectedProviderId === 'custom') {
-      setCustomUrlInput(localStorage.getItem('aria_custom_url') || '');
-    }
+  const requestId = React.useRef(0);
+  const [loadingKey, setLoadingKey] = useState(true);
+  const [query, setQuery] = useState('');
+  const filteredModels = availableModels.filter(id => id.toLowerCase().includes(query.trim().toLowerCase()));
 
-    // Load models
-    loadModelsForProvider(selectedProviderId);
-  }, [selectedProviderId]);
-
-  const loadModelsForProvider = async (providerId: string) => {
-    const provider = await getActiveProvider(providerId);
-    if (provider) {
-      const models = await provider.listModels();
-      setAvailableModels(models);
-      if (models.length > 0) {
-        const isCurrentValid = models.includes(selectedModel);
-        const modelToSet = isCurrentValid ? selectedModel : models[0];
-        setSelectedModel(modelToSet);
-        updateSettings({ aiProvider: providerId, aiModel: modelToSet });
-      }
-    } else {
-      setAvailableModels([]);
-    }
+  const clearCatalog = () => {
+    requestId.current++;
+    setAvailableModels([]);
+    setSelectedModel('');
+    setFallbackModel('');
+    setQuery('');
+    setTestStatus('idle');
+    setTestError('');
   };
 
-  const handleTestConnection = async () => {
+  const loadModels = async (providerId: string, base: string, key: string, initial = false) => {
+    const id = ++requestId.current;
     setTestStatus('testing');
     setTestError('');
     try {
-      const provider = await getActiveProvider(selectedProviderId);
-      if (!provider) throw new Error('Selected provider not found');
-
-      // Save key temporarily to test
-      if (apiKeyInput.trim()) {
-        await saveApiKey(selectedProviderId, apiKeyInput.trim());
-      } else {
-        await deleteApiKey(selectedProviderId);
-      }
-
-      if (selectedProviderId === 'custom' && customUrlInput.trim()) {
-        localStorage.setItem('aria_custom_url', customUrlInput.trim());
-      }
-
-      // Check availability and fetch models
-      const ok = await provider.isAvailable();
-      if (!ok) {
-        throw new Error('Connection failed. Verify API keys or Base URL.');
-      }
-
-      const models = await provider.listModels();
+      const provider = await getActiveProvider(providerId);
+      if (!provider) throw new Error('Unknown provider.');
+      const models = providerId === 'custom'
+        ? await previewCustomModels(base, key)
+        : providerId === 'gemini' ? await geminiModels(key) : await provider.listModels();
+      if (id !== requestId.current) return;
+      if (!models.length) throw new Error('No models available. Check the provider or enter a model ID.');
       setAvailableModels(models);
-      setTestStatus('success');
-
-      // Save configuration globally
-      updateSettings({
-        aiProvider: selectedProviderId,
-        aiModel: selectedModel || models[0] || ''
+      setQuery('');
+      setSelectedModel(current => {
+        if (providerId === 'gemini' && !models.includes(current.replace(/^models\//, ''))) return models[0];
+        return current || (providerId === 'custom' ? '' : models[0]);
       });
-
-    } catch (e: any) {
+      setTestStatus(initial ? 'idle' : 'success');
+    } catch (error) {
+      if (id !== requestId.current) return;
+      setAvailableModels([]);
       setTestStatus('error');
-      setTestError(e.message || 'Unknown error occurred.');
+      setTestError(error instanceof Error ? error.message : 'Could not load models.');
     }
+  };
+
+  useEffect(() => {
+    let active = true;
+    clearCatalog();
+    setLoadingKey(true);
+    setApiKeyInput('');
+    setShowApiKey(false);
+    const base = selectedProviderId === 'custom' ? localStorage.getItem('aria_custom_url') || '' : '';
+    setCustomUrlInput(base);
+    if (selectedProviderId === 'custom') setFallbackModel(settings.customFallbackModel || '');
+    setSelectedModel(selectedProviderId === settings.aiProvider ? settings.aiModel || '' : '');
+    getApiKey(selectedProviderId).then(value => {
+      if (!active) return;
+      setApiKeyInput(value || '');
+      setLoadingKey(false);
+      if ((selectedProviderId !== 'custom' || base) && (selectedProviderId !== 'gemini' || value)) void loadModels(selectedProviderId, base, value || '', true);
+    });
+    return () => { active = false; requestId.current++; };
+  }, [selectedProviderId]);
+
+  const changeEndpoint = (base: string) => {
+    clearCatalog();
+    setCustomUrlInput(base);
+    setApiKeyInput('');
   };
 
   const handleSaveAISettings = async () => {
     try {
+      const base = selectedProviderId === 'custom' ? apiBaseUrl(customUrlInput) : '';
+      if (!selectedModel.trim()) throw new Error('Select a model or enter its ID first.');
       if (apiKeyInput.trim()) {
         await saveApiKey(selectedProviderId, apiKeyInput.trim());
       } else {
@@ -236,12 +238,15 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       }
 
       if (selectedProviderId === 'custom') {
-        localStorage.setItem('aria_custom_url', customUrlInput.trim());
+        localStorage.setItem('aria_custom_url', base);
       }
 
       updateSettings({
         aiProvider: selectedProviderId,
-        aiModel: selectedModel
+        aiModel: selectedModel.trim(),
+        ...(selectedProviderId === 'custom' && {
+          customFallbackModel: fallbackModel.trim() === selectedModel.trim() ? '' : fallbackModel.trim()
+        })
       });
       setNotification({ type: 'success', message: 'AI configuration saved successfully.' });
     } catch (e: any) {
@@ -407,6 +412,30 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             <div className="space-y-6 text-left">
               <h2 className="text-sm font-bold text-white uppercase tracking-wider mb-4">AI Integration Setup</h2>
 
+              <fieldset className="rounded-xl border border-zinc-700 p-4 space-y-3 text-sm">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={!!settings.visionFallback}
+                    onChange={event => updateSettings({ visionFallback: event.target.checked })} />
+                  Ask to use vision when the browser agent gets stuck
+                </label>
+                <p className="text-xs leading-relaxed text-zinc-400">
+                  OpenAI or OpenRouter only. Each approved request shares the visible tab image,
+                  including private content, with the selected provider and model.
+                  Aria does not save these images. Up to three screenshots per task.
+                </p>
+                {settings.visionFallback && !['openai', 'openrouter'].includes(selectedProviderId) ? (
+                  <p className="text-xs text-amber-300">Vision is inactive for this provider. Aria will use page text and controls.</p>
+                ) : settings.visionFallback && (
+                  <label className="block text-xs">
+                    Vision model ID (optional)
+                    <input className="mt-2 block w-full rounded-lg border border-zinc-700 p-2"
+                      placeholder="Use the active model if it supports images"
+                      value={settings.visionModel || ''}
+                      onChange={event => updateSettings({ visionModel: event.target.value.trim() })} />
+                  </label>
+                )}
+              </fieldset>
+
               {/* Provider Selector */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-semibold text-slate-300">Choose AI Provider</label>
@@ -432,10 +461,16 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                   <input
                     type="text"
                     value={customUrlInput}
-                    onChange={(e) => setCustomUrlInput(e.target.value)}
+                    disabled={loadingKey}
+                    onChange={(e) => changeEndpoint(e.target.value)}
                     placeholder="https://localhost:1234/v1"
                     className="bg-[#0b0f19] border border-slate-700 rounded-lg py-2 px-3 text-xs outline-none focus:border-blue-500 max-w-md"
                   />
+                  <button type="button" disabled={loadingKey} onClick={() => changeEndpoint(nvidiaBaseUrl)}
+                    className="self-start text-xs text-violet-300 hover:underline disabled:opacity-50">
+                    Use NVIDIA API · {nvidiaBaseUrl}
+                  </button>
+                  <span className="text-[11px] text-slate-400">Changing the URL clears the key in this form. Enter the key for the new endpoint.</span>
                 </div>
               )}
 
@@ -447,7 +482,11 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     <input
                       type={showApiKey ? "text" : "password"}
                       value={apiKeyInput}
-                      onChange={(e) => setApiKeyInput(e.target.value)}
+                      disabled={loadingKey}
+                      onChange={(e) => {
+                        setApiKeyInput(e.target.value);
+                        if (selectedProviderId === 'custom' || selectedProviderId === 'gemini') clearCatalog();
+                      }}
                       placeholder={`Enter ${selectedProviderId} API key...`}
                       className="w-full bg-[#0b0f19] border border-slate-700 rounded-lg py-2 pl-3 pr-10 text-xs outline-none focus:border-blue-500 font-mono text-slate-200"
                     />
@@ -461,40 +500,72 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     </MagneticButton>
                   </div>
                   <span className="text-[10px] text-slate-500">
-                    *Keys are saved securely in your native system keychain/credentials store, never exposed.
+                    Only Save Configuration applies your provider, key and model.
                   </span>
                 </div>
               )}
 
-              {/* Model Selector */}
-              {availableModels.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-semibold text-slate-300">Select Model</label>
-                  <select
-                    value={selectedModel}
-                    onChange={(e) => setSelectedModel(e.target.value)}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg py-2 px-3 text-xs outline-none focus:border-blue-500 max-w-md cursor-pointer"
-                  >
-                    {availableModels.map(m => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+              <div className="flex flex-col gap-2 max-w-md">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="aria-model" className="text-xs font-semibold text-slate-300">Select Model</label>
+                  <span aria-live="polite" className="text-xs text-slate-400">
+                    {testStatus === 'testing' ? 'Loading…' : availableModels.length + ' models'}
+                  </span>
+                </div>
+                {availableModels.length > 8 && (
+                  <input type="search" aria-label="Filter models" placeholder="Search models" value={query}
+                    onChange={event => setQuery(event.target.value)}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg py-2 px-3 text-xs" />
+                )}
+                <select id="aria-model" value={filteredModels.includes(selectedModel) ? selectedModel : ''}
+                  disabled={!filteredModels.length}
+                  onChange={event => { setSelectedModel(event.target.value); setQuery(''); }}
+                  className="w-full bg-[#0b0f19] border border-slate-700 rounded-lg py-2 px-3 text-xs cursor-pointer disabled:opacity-70">
+                  <option value="" disabled>{filteredModels.length ? 'Choose a model' :
+                    query ? 'No matches' : testStatus === 'testing' ? 'Loading models…' : 'Load models or enter an ID below'}</option>
+                  {filteredModels.map(model => <option key={model} value={model}>{model}</option>)}
+                </select>
+                {selectedProviderId === 'gemini' && settings.aiProvider === 'gemini' && availableModels.length > 0 &&
+                  !availableModels.includes(settings.aiModel.replace(/^models\//, '')) && (
+                    <p className="text-xs text-amber-300">Your saved model is unavailable. Choose a listed model and save to replace it.</p>
+                  )}
+                <label htmlFor="aria-model-id" className="text-xs text-slate-400">Model ID</label>
+                <input id="aria-model-id" value={selectedModel} placeholder="Enter a model ID manually"
+                  onChange={event => setSelectedModel(event.target.value)}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg py-2 px-3 text-xs font-mono" />
+              </div>
+
+              {selectedProviderId === 'custom' && (
+                <div className="flex flex-col gap-2 max-w-md">
+                  <label htmlFor="aria-backup-model" className="text-xs font-semibold text-slate-300">Backup model (optional)</label>
+                  <input id="aria-backup-model" list="aria-backup-options" value={fallbackModel}
+                    placeholder="Retry the same model" aria-describedby="aria-backup-help"
+                    onChange={event => setFallbackModel(event.target.value)}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg py-2 px-3 text-xs font-mono" />
+                  <datalist id="aria-backup-options">
+                    {availableModels.filter(id => id !== selectedModel).map(id => <option key={id} value={id} />)}
+                  </datalist>
+                  <p id="aria-backup-help" className="text-xs text-slate-400">
+                    If the server is busy, Aria retries once on this endpoint. Choose another model or enter its ID.
+                    The browser agent keeps a successful backup for the rest of the task. Pricing may differ.
+                  </p>
                 </div>
               )}
 
               {/* Controls */}
               <div className="flex items-center gap-3 mt-4">
                 <MagneticButton
-                  onClick={handleTestConnection}
-                  disabled={testStatus === 'testing'}
+                  onClick={() => loadModels(selectedProviderId, customUrlInput, apiKeyInput)}
+                  disabled={loadingKey || testStatus === 'testing'}
                   className="px-4 py-2 bg-[#1e293b] hover:bg-slate-800 border border-slate-700 rounded-lg text-xs font-semibold cursor-pointer flex items-center gap-1.5 text-white"
                 >
                   {testStatus === 'testing' && <RefreshCw size={12} className="animate-spin" />}
-                  Test Connection
+                  {selectedProviderId === 'custom' ? 'Load Models' : 'Refresh Models'}
                 </MagneticButton>
 
                 <MagneticButton
                   onClick={handleSaveAISettings}
+                  disabled={loadingKey || testStatus === 'testing' || !selectedModel.trim()}
                   className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-xs font-semibold text-white cursor-pointer"
                 >
                   Save Configuration
@@ -505,7 +576,7 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               {testStatus === 'success' && (
                 <div className="flex items-center gap-2 p-3 bg-green-950/30 border border-green-900 rounded-lg max-w-md text-xs text-green-400">
                   <Check size={14} className="text-green-500" />
-                  Connection succeeded! Model list refreshed.
+                  Loaded {availableModels.length} models. Select one above and save.
                 </div>
               )}
 
@@ -513,7 +584,7 @@ export const SettingsUI: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 <div className="flex items-start gap-2 p-3 bg-red-950/30 border border-red-900 rounded-lg max-w-md text-xs text-red-400">
                   <AlertCircle size={14} className="text-red-500 mt-0.5 shrink-0" />
                   <div>
-                    <span className="font-bold block mb-0.5">Connection failed</span>
+                    <span className="font-bold block mb-0.5">Could not load models</span>
                     <span className="text-[10px] text-red-350">{testError}</span>
                   </div>
                 </div>

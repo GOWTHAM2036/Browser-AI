@@ -7,6 +7,9 @@ export function directOpenTarget(goal: string): string | null {
   const input = goal.trim();
   const request = input.replace(/^(?:please\s+)?(?:open|go to|visit|navigate to)\s+(?:the\s+)?/i, '');
   const target = request.replace(/\s+(?:website|site|webpage|app|platform)$/i, '');
+  if (request !== input && /^(?:my\s+)?gmail(?:\.com)?(?:\s+inbox)?[.!]?$/i.test(target)) {
+    return 'https://mail.google.com/mail/u/0/';
+  }
   if (/^youtube(?:\.com)?$/i.test(target)) return 'https://www.youtube.com';
   if (request !== input && target !== request && /^[a-z\d-]{3,}$/i.test(target)) return 'https://' + target.toLowerCase() + '.com';
   if (!/^(?:https?:\/\/[^\s,]+|[a-z\d.-]+\.[a-z]{2,}(?:[/?#][^\s,]*)?)$/i.test(target)) return null;

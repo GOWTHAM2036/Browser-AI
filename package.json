@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test tests/agent.test.mjs",
+    "test": "node --test tests/agent.test.mjs tests/stream.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

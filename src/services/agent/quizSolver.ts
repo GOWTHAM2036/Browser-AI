@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getActiveProvider } from '../ai';
 import { BrowserSettings } from '../../types';
 import { observationScript } from './observer';
-import { delay, readModelResponse, runTask, TaskResult } from './runTask';
+import { delay, requestModelResponse, runTask, TaskResult } from './runTask';
 import { globalAgentStateMachine } from './executionStateMachine';
 import { lockWebviewInteraction, releaseWebviewInteractionLock } from './agentLoop';
 
@@ -968,14 +968,13 @@ ${optionsList}
 
 Select the exact correct option text from the list above.`;
 
-  const stream = provider.chat(
+  const responseText = await requestModelResponse(requestSignal => provider.chat(
     [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ],
-    { model: settings.aiModel, signal }
-  );
-  const responseText = await readModelResponse(stream, signal);
+    { model: settings.aiModel, fallbackModel: settings.customFallbackModel, signal: requestSignal }
+  ), signal);
 
   // Extract JSON answer
   try {
@@ -1014,7 +1013,7 @@ Select the exact correct option text from the list above.`;
     }
   }
 
-  return question.options[0]?.text || '';
+  return '';
 }
 
 /** Main Automated Quiz & Assessment Solver Loop */
@@ -1232,16 +1231,11 @@ async function executeQuiz(
         selectedAnswer = await solveQuestionWithAI(questionState, settings, signal);
       } catch (aiErr: any) {
         signal.throwIfAborted();
-        callbacks.onLog(`[QUIZ_SOLVER] AI error: ${aiErr?.message}. Defaulting to first option.`);
-        selectedAnswer = questionState.options[0]?.text || '';
+        return { success: false, result: 'Model request failed. No answer was submitted for this question. ' + aiErr.message };
       }
 
       signal.throwIfAborted();
-      if (!selectedAnswer && questionState.options.length > 0) {
-        selectedAnswer = questionState.options[0].text;
-      }
-
-      callbacks.onLog(`[QUIZ_SOLVER] Selected Answer: "${selectedAnswer}"`);
+      if (!selectedAnswer) return { success: false, result: 'Could not determine an answer. Stopped before submitting.' };
 
       // 5. Click & Submit
       callbacks.onTimelineUpdate({

@@ -3,6 +3,8 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { registerCompletionTests } from './completion.fixture.mjs';
+import { registerResearchTests } from './research.fixture.mjs';
 import * as esbuild from 'esbuild';
 
 const repoRoot = resolve('.');
@@ -806,8 +808,14 @@ async function loadRunHarness() {
       resolveDir: repoRoot,
       contents: `
         export * from './src/services/agent/agentLoop';
+        export * from './src/services/agent/vision';
+        export * from './src/services/agent/runTask';
+        export * from './src/services/agent/researchResults';
+        export * from './src/services/agent/comparison';
+        export * from './src/services/agent/gmail';
         export * from './src/services/agent/quizSolver';
         export * from './src/services/agent/navigation';
+        export * from './src/services/agent/googleSearch';
         export * from './src/services/agent/observer';
         export * from './src/services/agent/messageState';
         export * from './src/store/agentExecutionStore';
@@ -841,6 +849,10 @@ async function loadRunHarness() {
     payload: { webview_label: label, payload: JSON.stringify({ type, url }) }
   });
   io.invoke = async (cmd, args) => {
+    if (cmd === 'read_tab_snapshot') {
+      io.reads.push('compact');
+      return JSON.stringify(page);
+    }
     if (cmd === 'set_tab_interaction_lock') locks.push(args.locked);
     if (cmd === 'navigate_tab_webview') {
       navigation.push(args.url);
@@ -849,8 +861,8 @@ async function loadRunHarness() {
       io.emitLoad('page_start_load', args.url);
       if (!io.deferLoad) io.emitLoad('page_load', page.url);
     }
-    if (args.js === app.observationScript || args.js === app.navigationObservationScript) {
-      io.reads.push(args.js === app.observationScript ? 'full' : 'destination');
+    if (args.js === app.observationScript || args.js === app.navigationObservationScript || args.js === app.recoveryObservationScript) {
+      io.reads.push(args.js === app.observationScript ? 'full' : args.js === app.recoveryObservationScript ? 'compact' : 'destination');
       io.listener({ payload: 'ARIA_AGENT_OBSERVATION:' + JSON.stringify(page) });
     }
     if (args.js === app.quizExtractScript) {
@@ -1331,4 +1343,1001 @@ test('completed Aria cards render tables and safe links without active controls'
   assert.match(html, /href="https:\/\/example.org\/"/);
   assert.match(html, /₹500/);
   assert.doesNotMatch(html, /javascript:|<script|internal trace|Pause agent|Stop agent/i);
+});
+
+test('an unverified gamil.com recipient stops before planning', async () => {
+  const { io, run, finishes } = await loadRunHarness();
+  await run('Write a mail to example@gamil.com about neural networks');
+  assert.equal(io.plans, 0);
+  assert.match(finishes[0].result, /verify the recipient/);
+});
+
+async function visionHarness() {
+  const harness = await loadRunHarness();
+  const { page, app, io, callbacks, machine } = harness;
+  page.fallback = true;
+  page.text = '';
+  callbacks.getActiveTabId = () => 'tab';
+  const settings = { visionFallback: true, aiProvider: 'openrouter', aiModel: 'demo/vision' };
+  const prompts = [];
+  const captures = [];
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (cmd === 'capture_tab_preview') {
+      captures.push(args);
+      return 'iVBORw0KGgoFake';
+    }
+    const match = args.js?.match(/ARIA_POINT:(vision-[\da-f-]+):/);
+    if (match) {
+      const id = match[1];
+      const control = { id, tag: 'button', role: 'button', text: 'Compose', enabled: true, visible: true };
+      io.listener({ payload: 'ARIA_POINT:' + id + ':' + JSON.stringify(control) });
+      return;
+    }
+    if (args.js?.includes('var rawAction =')) {
+      io.clicks++;
+      io.listener({ payload: 'ARIA_AGENT_RESULT:{"action":"click","success":true}' });
+      return;
+    }
+    return invoke(cmd, args);
+  };
+  io.clicks = 0;
+  machine.requestUserConfirmation = async message => {
+    prompts.push(message);
+    return true;
+  };
+  const start = () => app.runAgentLoop('Show the compose window', 'tab', settings, callbacks);
+  return { ...harness, prompts, captures, start };
+}
+
+test('declining a screenshot or switching tabs prevents capture', async () => {
+  for (const switchTab of [false, true]) {
+    const { machine, callbacks, start, captures, finishes } = await visionHarness();
+    machine.requestUserConfirmation = async () => {
+      if (switchTab) callbacks.getActiveTabId = () => 'other';
+      return switchTab;
+    };
+    await start();
+    assert.equal(captures.length, 0);
+    assert.match(finishes[0].result, switchTab ? /page changed/i : /declined/i);
+  }
+});
+
+test('vision asks for each image and live click, then verifies with new evidence', async () => {
+  const { io, start, captures, prompts, finishes, timeline } = await visionHarness();
+  io.chat = async function* (_, options) {
+    assert.equal(options.screenshotPng, 'iVBORw0KGgoFake');
+    yield JSON.stringify(io.clicks
+      ? { action: 'done', reason: 'Compose opened', evidence: 'New Message is visible' }
+      : { action: 'click', x: 0.5, y: 0.25 });
+  };
+  await start();
+  assert.equal(finishes[0].success, true, finishes[0].result);
+  assert.equal(io.clicks, 1);
+  assert.equal(captures.length, 2);
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[1], /Compose/);
+  assert.match(finishes[0].result, /New Message/);
+  assert.doesNotMatch(JSON.stringify([...timeline.values()]), /iVBOR/);
+});
+
+test('vision rejects out-of-bounds coordinates without dispatch', async () => {
+  const { io, start, finishes } = await visionHarness();
+  io.chat = async function* () { yield '{"action":"click","x":1.2,"y":0}'; };
+  await start();
+  assert.equal(io.clicks, 0);
+  assert.match(finishes[0].result, /invalid coordinates/);
+});
+
+test('click preview dispatches once and cancels on stop or stale controls', async () => {
+  const { buildExecutionScript } = await loadAgentExecutor();
+  const url = 'https://mail.google.com/mail/u/0/#inbox';
+  const script = buildExecutionScript({ action: 'click', element_id: 'e13' }, undefined, url);
+  for (const mode of ['normal', 'stop', 'stale', 'draft opened']) {
+    const location = { href: url };
+    let dispatch;
+    let clicks = 0;
+    const el = {
+      isConnected: true, tagName: 'BUTTON', innerText: 'Compose',
+      getAttribute: key => key === 'aria-agent-id' ? 'e13' : null,
+      getBoundingClientRect: () => ({ left: 10, top: 20, width: 60, height: 30 }),
+      dispatchEvent: event => { if (event.type === 'click') clicks++; },
+      click: () => clicks++
+    };
+    const win = { __ARIA_AGENT_USER_INPUT_BLOCKED__: true };
+    const doc = { querySelector: () => el, querySelectorAll: () => [], getElementById: () => null };
+    const timer = (fn, ms) => { if (ms === 250) dispatch = fn; };
+    new Function('window', 'document', 'location', 'MouseEvent', 'setTimeout', script)(win, doc, location, Event, timer);
+    assert.equal(clicks, 0);
+    assert.equal(win.__ARIA_AGENT_DISPATCHING__, false);
+    if (mode === 'stop') win.__ARIA_AGENT_USER_INPUT_BLOCKED__ = false;
+    if (mode === 'stale') el.isConnected = false;
+    if (mode === 'draft opened') location.href += '?compose=other';
+    dispatch();
+    assert.equal(clicks, mode === 'normal' ? 1 : 0);
+    assert.equal(win.__ARIA_AGENT_RESULT__.success, mode === 'normal');
+  }
+});
+
+test('compact Gmail-like snapshot keeps compose fields ahead of inbox buttons', async () => {
+  const { app } = await loadRunHarness();
+  const control = (name, tagName = 'BUTTON', type = '') => {
+    const attrs = { 'aria-label': name };
+    return {
+      type, tagName, isContentEditable: tagName === 'DIV',
+      closest: selector => selector.includes('dialog') && tagName !== 'BUTTON',
+      getAttribute: key => attrs[key], setAttribute: (key, value) => { attrs[key] = value; },
+      getBoundingClientRect: () => ({ left: 10, top: 10, width: 50, height: 20 })
+    };
+  };
+  const nodes = Array.from({ length: 50 }, (_, i) => control('Inbox ' + i));
+  nodes.push(control('Password', 'INPUT', 'password'), { ...control('To', 'INPUT'), name: 'to' },
+    { ...control('Subject', 'INPUT'), name: 'subjectbox' }, control('Message Body', 'DIV'));
+  const chunks = [];
+  const location = {
+    hostname: 'mail.google.com',
+    get href() { return 'https://mail.google.com/mail/u/0/#inbox'; },
+    set href(value) { chunks.push(new URL(value).searchParams.get('data')); }
+  };
+  const doc = { querySelectorAll: selector => selector.includes('[role="alert"]') ? [] : nodes, title: 'Inbox', body: { innerText: 'Inbox' } };
+  new Function('window', 'document', 'location', 'setTimeout', 'console', app.recoveryObservationScript)(
+    {}, doc, location, fn => fn(), { log() {} });
+  const snapshot = JSON.parse(chunks.join('').slice('ARIA_AGENT_OBSERVATION:'.length));
+  assert.equal(snapshot.recovery, true);
+  assert.ok(app.hasGmailEditor(snapshot));
+  assert.equal(snapshot.elements.find(el => el.name === 'Message Body').gmailField, 'body');
+  assert.equal(snapshot.elements.length, 32);
+  assert.deepEqual(snapshot.elements.slice(0, 3).map(el => el.name), ['To', 'Subject', 'Message Body']);
+  assert.ok(!snapshot.elements.some(el => el.name === 'Password'));
+});
+
+test('vision matches a live control and invalidates it if its label changes', async () => {
+  const { app } = await loadRunHarness();
+  const attrs = { 'aria-label': 'Compose' };
+  const el = {
+    tagName: 'BUTTON', closest: () => null, matches: () => false, contains: node => node === el,
+    setAttribute: (key, value) => { attrs[key] = value; }, getAttribute: key => attrs[key]
+  };
+  const doc = { elementFromPoint: () => ({ closest: () => el }) };
+  let payload;
+  const location = {
+    get href() { return 'https://mail.test'; },
+    set href(value) { payload = new URL(value).searchParams.get('payload'); }
+  };
+  new Function('document', 'location', 'innerWidth', 'innerHeight', app.targetScript('vision-test', 0.3, 0.4, false))(
+    doc, location, 1000, 500);
+  assert.match(payload, /Compose/);
+  doc.elementFromPoint = () => el;
+  assert.equal(el.__ariaVisionTargetValid(), true);
+  attrs['aria-label'] = 'Send';
+  assert.equal(el.__ariaVisionTargetValid(), false);
+});
+
+test('email prose mentioning order does not trigger a purchase approval', async () => {
+  const { isConsequentialAction } = await loadExecutionStateMachine();
+  const action = { action: 'type', element_id: 'e3', text: 'Word order matters for language models.' };
+  assert.equal(isConsequentialAction(action, 'Message Body').isConsequential, false);
+  assert.equal(isConsequentialAction({ action: 'click', element_id: 'e2' }, 'Place order').isConsequential, true);
+});
+
+test('Gmail releases the draft for upload, rereads it and requires separate Send approval', async () => {
+  for (const scenario of ['cancel', 'changed', 'decline send', 'sent', 'unverified']) {
+    const { app, io, callbacks, page, machine, locks, run, finishes } = await loadRunHarness();
+    callbacks.getActiveTabId = () => 'tab';
+    page.url = 'https://mail.google.com/mail/u/0/#inbox?compose=draft1';
+    page.elements = ['Attach files', 'Attention Is All You Need.pdf', 'Send (Ctrl-Enter)'].map((text, i) =>
+      ({ id: 'e' + i, text, tag: 'button', enabled: true, visible: true }));
+    const invoke = io.invoke;
+    const clicks = [];
+    io.invoke = async (cmd, args) => {
+      if (args.js?.includes('var rawAction =')) {
+        clicks.push(JSON.parse(args.js.match(/var rawAction = (.*);/)[1]).element_id);
+        page.gmailSent = scenario === 'sent';
+        io.listener({ payload: 'ARIA_AGENT_RESULT:{"action":"click","success":true}' });
+        return;
+      }
+      return invoke(cmd, args);
+    };
+    io.action = { action: 'click', element_id: scenario === 'cancel' ? 'e1' : 'e0' };
+    const pending = run('Send an email and attach the research paper PDF');
+    const prompt = async () => {
+      for (let i = 0; i < 100 && !machine.getPendingConfirmation() && !finishes.length; i++)
+        await new Promise(resolve => setTimeout(resolve, 10));
+      return app.useAgentExecutionStore.getState().confirmationMessage;
+    };
+    assert.match(await prompt(), /paperclip/);
+    assert.equal(locks.at(-1), false);
+    assert.deepEqual(clicks, []);
+    if (scenario === 'changed') page.url += 'other';
+    io.action = { action: 'click', element_id: 'e2' };
+    machine.respondToConfirmation(scenario !== 'cancel');
+    const send = scenario === 'sent' || scenario === 'unverified';
+    if (send || scenario === 'decline send') {
+      assert.match(await prompt(), /Send this email now/);
+      assert.equal(locks.at(-1), true);
+      assert.ok(io.reads.length >= 2);
+      machine.respondToConfirmation(send);
+    }
+    await pending;
+    assert.deepEqual(clicks, send ? ['e2'] : []);
+    assert.equal(finishes[0].success, scenario === 'sent', finishes[0].result);
+    assert.equal(locks.at(-1), false);
+  }
+});
+
+test('Gmail Compose verifies the editor before replanning or reporting a click', async () => {
+  for (const mode of ['delayed', 'route', 'missing']) {
+    const { app, io, page, run, callbacks, finishes, timeline } = await loadRunHarness();
+    callbacks.getActiveTabId = () => 'tab';
+    page.url = 'https://mail.google.com/mail/u/1/#inbox';
+    page.elements = [{ id: 'e12', text: 'Compose', tag: 'div', role: 'button', visible: true, enabled: true }];
+    const invoke = io.invoke;
+    let clicks = 0;
+    let routes = 0;
+    io.invoke = async (cmd, args) => {
+      if (args.js?.includes('var rawAction =')) {
+        clicks++;
+        io.listener({ payload: 'ARIA_AGENT_RESULT:{"action":"click","success":true}' });
+        return;
+      }
+      if (args.js?.includes("location.hash = 'inbox?compose=new'")) {
+        routes++;
+        return;
+      }
+      if (args.js === app.gmailObservationScript &&
+          ((mode === 'delayed' && io.reads.length === 3) || (mode === 'route' && routes))) {
+        page.elements = [{ id: 'e3', tag: 'div', text: '', role: 'textbox', gmailField: 'body', visible: true, enabled: true }];
+      }
+      return invoke(cmd, args);
+    };
+    io.chat = async function* () {
+      io.plans++;
+      yield JSON.stringify(io.plans === 1
+        ? { action: 'click', element_id: 'e12' }
+        : { action: 'done', reason: 'Editor opened' });
+    };
+    await run('Show the Gmail compose window');
+    assert.equal(clicks, 1);
+    assert.ok(io.reads.every(read => read === 'compact'));
+    assert.equal(routes, mode === 'delayed' ? 0 : 1);
+    assert.equal(io.plans, mode === 'missing' ? 1 : 2);
+    assert.equal(finishes[0].success, mode !== 'missing', finishes[0].result);
+    const click = [...timeline.values()].find(item => item.actionType === 'click');
+    assert.equal(click.status, mode === 'missing' ? 'error' : 'success');
+    if (mode === 'missing') assert.match(finishes[0].result, /message editor/);
+  }
+});
+
+test('Gmail compose route preserves account, open drafts and user control', async () => {
+  const { app } = await loadRunHarness();
+  const href = 'https://mail.google.com/mail/u/2/#inbox';
+  const open = new Function('window', 'document', 'location', app.openInboxComposeScript(href));
+  for (const mode of ['normal', 'draft', 'unlocked', 'changed']) {
+    const location = { href: mode === 'changed' ? href + '?compose=existing' : href,
+      hash: '#inbox', origin: 'https://mail.google.com' };
+    const doc = { querySelectorAll: () => mode === 'draft' ? [{ getClientRects: () => [{}] }] : [] };
+    open({ __ARIA_AGENT_USER_INPUT_BLOCKED__: mode !== 'unlocked' }, doc, location);
+    assert.equal(location.hash, mode === 'normal' ? 'inbox?compose=new' : '#inbox');
+  }
+});
+
+test('direct Gmail reads detect visible loading banners without navigating or matching inbox rows', async () => {
+  const { gmailObservationScript } = await loadAgentObserver();
+  for (const [text, hidden, row, busy] of [
+    ['Loading...', false, false, true], ['Still working…', false, false, true],
+    ['Still working...', true, false, false], ['Loading...', false, true, false],
+    ['Message sent', false, false, false]
+  ]) {
+    const banner = { innerText: text, getClientRects: () => hidden ? [] : [{}], closest: () => row };
+    const document = {
+      body: { innerText: 'Inbox' }, title: 'Mail',
+      querySelectorAll: selector => selector.includes('[role="alert"]') ? [banner] : []
+    };
+    const location = Object.freeze({ hostname: 'mail.google.com', href: 'https://mail.google.com/mail/u/0/' });
+    const snapshot = new Function('window', 'document', 'location', 'return ' + gmailObservationScript)({}, document, location);
+    assert.equal(snapshot.gmailBusy, busy);
+    assert.equal(snapshot.url, location.href);
+  }
+});
+
+test('busy Gmail waits locally and stops polling at deadline or cancellation', async () => {
+  const { app } = await loadRunHarness();
+  for (const mode of ['ready', 'timeout', 'stop']) {
+    let time = 0;
+    let reads = 0;
+    const initial = { gmailBusy: true, url: 'https://mail.google.com/mail/u/1/' };
+    const result = await app.waitForGmailReady(initial,
+      async () => ({ ...initial, gmailBusy: ++reads < 2 || mode !== 'ready' }),
+      async ms => { time += ms; }, () => mode !== 'stop' || !time, () => time);
+    assert.equal(result.gmailBusy, mode !== 'ready');
+    if (mode === 'stop') assert.equal(reads, 0);
+    if (mode === 'timeout') assert.equal(time, 15000);
+  }
+});
+
+test('Gmail link loads once and no model request runs while Gmail is busy', async () => {
+  const { app, io, callbacks, page, run, navigation, finishes } = await loadRunHarness();
+  const href = 'https://mail.google.com/mail/u/0/';
+  callbacks.getActiveTabId = () => 'tab';
+  page.elements = [{ id: 'e3', tag: 'a', role: 'link', href, text: 'Gmail', enabled: true, visible: true }];
+  const invoke = io.invoke;
+  let reads = 0;
+  let clicks = 0;
+  io.invoke = async (cmd, args) => {
+    if (args.js?.includes('var rawAction =')) clicks++;
+    if (cmd === 'read_tab_snapshot') {
+      assert.equal(args.js, app.gmailObservationScript);
+      page.gmailBusy = ++reads < 3;
+      page.elements = [];
+    }
+    return invoke(cmd, args);
+  };
+  io.chat = async function* () {
+    assert.ok(!page.gmailBusy);
+    yield JSON.stringify(++io.plans === 1 ? { action: 'click', element_id: 'e3' } : { action: 'done', reason: 'Inbox ready' });
+  };
+  await run('Inspect my Gmail inbox');
+  assert.equal(finishes[0].success, true, finishes[0].result);
+  assert.deepEqual(navigation, [href]);
+  assert.equal(clicks, 0);
+  assert.equal(io.plans, 2);
+  assert.equal(reads, 3);
+});
+
+test('custom model discovery validates the endpoint and returns usable, unique IDs', async () => {
+  await mkdir(outDir, { recursive: true });
+  const outfile = join(outDir, 'catalog.js');
+  await esbuild.build({ entryPoints: ['src/services/modelCatalog.ts'], bundle: true, format: 'esm', outfile });
+  const { apiBaseUrl, discoverModels, nvidiaBaseUrl } = await import(pathToFileURL(outfile).href);
+  for (const suffix of ['/', '/models', '/chat/completions/']) {
+    assert.equal(apiBaseUrl(nvidiaBaseUrl + suffix), nvidiaBaseUrl);
+  }
+  let calls = 0;
+  const request = async (url, options) => {
+    calls++;
+    assert.equal(url, nvidiaBaseUrl + '/models');
+    assert.equal(options.headers.Authorization, 'Bearer test-only');
+    return Response.json({ data: [{ id: 'z' }, { id: 'a' }, { id: 'z' }, {}, { id: ' ' }] });
+  };
+  await assert.rejects(discoverModels('https://nvidia.com', 'test-only', request), /NVIDIA API/);
+  assert.equal(calls, 0);
+  assert.deepEqual(await discoverModels(nvidiaBaseUrl, 'test-only', request), ['a', 'z']);
+  for (const [response, message] of [
+    [new Response('Website'), /OpenAI-compatible/],
+    [Response.json({ data: [] }), /No models/],
+    [new Response(null, { status: 401 }), /Access denied/],
+    [new Response(null, { status: 404 }), /HTTP 404/]
+  ]) {
+    await assert.rejects(discoverModels(nvidiaBaseUrl, '', async () => response), message);
+  }
+});
+
+registerCompletionTests(loadRunHarness);
+registerResearchTests(loadRunHarness);
+
+test('a stalled provider times out before or during streaming without stopping the parent', async () => {
+  const { app } = await loadRunHarness();
+  for (const phase of ['start', 'stream', 'absolute']) {
+    const parent = new AbortController();
+    let child;
+    const stalled = new Promise(() => {});
+    const call = app.requestModelResponse(signal => {
+      child = signal;
+      if (phase === 'start') return stalled;
+      return (async function* () { yield '{"action":'; await stalled; })();
+    }, parent.signal, {
+      firstMs: phase === 'start' ? 15 : 500,
+      idleMs: phase === 'stream' ? 15 : 500,
+      totalMs: phase === 'absolute' ? 15 : 500
+    });
+    await assert.rejects(call, /Timed out|stopped responding|time limit/);
+    assert.equal(child.aborted, true);
+    assert.equal(parent.signal.aborted, false);
+  }
+});
+
+test('changing titles cannot keep an invalid action loop running on a custom provider', async () => {
+  const { app, io, callbacks, page, finishes } = await loadRunHarness();
+  io.chat = async function* () {
+    page.title = 'Updated ' + ++io.plans;
+    yield '{"action":"click","element_id":"missing"}';
+  };
+  await app.runAgentLoop('Inspect the headline', 'tab', { aiProvider: 'custom', visionFallback: true }, callbacks);
+  assert.equal(io.plans, 4);
+  assert.match(finishes[0].result, /four actions/);
+  assert.equal(finishes[0].locked, false);
+});
+
+test('custom provider skips unsupported vision and stops repeated scrolls with unchanged listings', async () => {
+  const { app, io, callbacks, page, finishes } = await loadRunHarness();
+  page.url = 'https://www.amazon.in/s?k=test';
+  page.results = [{ text: 'Test listing', url: 'https://www.amazon.in/dp/ABCDEFGHIJ' }];
+  let scrolls = 0;
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (!args.js?.includes('var rawAction =')) return invoke(cmd, args);
+    page.scrollY = 600 * ++scrolls;
+    io.listener({ payload: 'ARIA_AGENT_RESULT:{"action":"scroll","success":true}' });
+  };
+  io.action = { action: 'scroll', direction: 'down', amount: 600 };
+  await app.runAgentLoop('Check listings', 'tab', { aiProvider: 'custom', visionFallback: true }, callbacks);
+  assert.equal(scrolls, 2);
+  assert.match(finishes[0].result, /without new evidence/);
+});
+
+test('comparison workflow collects separate store and review links before planning the draft', async () => {
+  const { app, callbacks, io, page, finishes, navigation } = await loadRunHarness();
+  const goal = 'Open Amazon India and Flipkart in separate tabs.\n1. Search for the Samsung Galaxy S24 256GB on both websites.\n5. Open YouTube in another tab and find two independent review videos.\n6. Open Gmail and compose a draft to test@example.com. Do not send.';
+  const tabs = [];
+  let active = 'tab';
+  callbacks.getActiveTabId = () => active;
+  callbacks.getTabs = () => [...tabs, { id: active, url: page.url }];
+  callbacks.addTab = async url => {
+    tabs.push({ id: active, url: page.url });
+    active = 'tab' + tabs.length;
+    page.url = url;
+    return active;
+  };
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (cmd === 'read_tab_snapshot') {
+      const site = new URL(page.url).hostname;
+      const draft = site === 'mail.google.com';
+      page.results = draft ? [] : [{ text: site + ' evidence', url: page.url }];
+      page.draftRecipients = draft ? ['test@example.com'] : [];
+      page.elements = draft ? ['body', 'subject'].map(field => ({
+        id: field, gmailField: field, tag: 'input', value: 'Populated ' + field, text: field,
+        enabled: true, visible: true
+      })) : [];
+    }
+    return invoke(cmd, args);
+  };
+  const messages = [];
+  io.chat = async function* (prompt) {
+    messages.push(prompt[1].content);
+    const actions = [
+      { action: 'done', reason: 'Premature' },
+      { action: 'navigate', url: 'https://mail.google.com/mail/u/0/#inbox?compose=draft1' },
+      { action: 'done', reason: 'Draft verified' }
+    ];
+    yield JSON.stringify(actions[messages.length - 1]);
+  };
+  await app.runAgentLoop(goal, 'tab', { aiProvider: 'custom', visionFallback: true }, callbacks);
+  assert.equal(finishes[0].result, 'Draft verified');
+  assert.equal(navigation.length, 1);
+  assert.deepEqual(tabs.map(tab => new URL(tab.url).hostname), ['www.amazon.in', 'www.flipkart.com', 'www.youtube.com']);
+  for (const tab of tabs) {
+    assert.ok(messages.at(-1).includes(new URL(tab.url).hostname + ' evidence'));
+    assert.doesNotMatch(tab.url, /example|gmail/i);
+  }
+  assert.equal(messages.length, 3);
+  assert.match(messages[1], /Draft not verified/);
+});
+
+test('draft completion checks the requested Gmail recipient and rejects ambiguous editors', async () => {
+  const { app, page } = await loadRunHarness();
+  page.url = 'https://mail.google.com/mail/u/0/#compose';
+  page.elements = ['subject', 'body'].map(gmailField => ({ gmailField, visible: true, enabled: true, value: 'ready' }));
+  page.draftRecipients = ['other@example.com'];
+  assert.equal(app.draftFieldsReady(page, 'required@example.com'), false);
+  assert.equal(app.draftFieldsReady(page, 'other@example.com'), true);
+  page.elements.push(page.elements[1]);
+  assert.equal(app.draftFieldsReady(page, 'other@example.com'), false);
+});
+
+
+test('opening Gmail verifies the inbox or sign-in without a model request', async () => {
+  for (const redirect of ['https://mail.google.com/mail/u/0/#inbox', 'https://accounts.google.com/ServiceLogin']) {
+    const { app, io, run, finishes, navigation } = await loadRunHarness();
+    io.redirect = redirect;
+    await run('open gmail');
+    assert.deepEqual(navigation, ['https://mail.google.com/mail/u/0/']);
+    assert.equal(io.plans, 0);
+    assert.equal(finishes.length, 1);
+    assert.equal(finishes[0].success, true);
+    assert.equal(finishes[0].locked, false);
+    if (redirect.includes('accounts.')) assert.match(finishes[0].result, /sign-in/);
+    assert.equal(app.directOpenTarget('open Gmail and compose a message'), null);
+  }
+});
+
+for (const typo of [true, false]) {
+  test('two-store search preserves listings on ' + (typo ? 'recipient typo' : 'provider failure'), async () => {
+    const { io, run, callbacks, page, finishes, navigation } = await loadRunHarness();
+    const opened = [];
+    callbacks.addTab = async url => {
+      opened.push(url);
+      page.url = url;
+      return 'second';
+    };
+    callbacks.getTabs = () => [{ id: opened.length ? 'second' : 'tab', url: page.url, title: page.title }];
+    const invoke = io.invoke;
+    io.invoke = async (cmd, args) => {
+      if (cmd === 'read_tab_snapshot') {
+        page.results = [page.url.includes('amazon.in')
+          ? { text: 'S26 Ultra INR 123', url: 'https://www.amazon.in/dp/ABCDEFGHIJ' }
+          : { text: 'S26 Ultra INR 456', url: 'https://www.flipkart.com/phone/p/itmxyz' }];
+      }
+      return invoke(cmd, args);
+    };
+    io.chat = async function* () {
+      io.plans++;
+      throw new Error('OpenRouter daily free quota exhausted');
+    };
+    await run('Open flipkart and amazon find the pricing of samsung s26 ultal top model, and send the prices and detail to this mail test@' +
+      (typo ? 'gamil.com' : 'gmail.com'));
+    assert.deepEqual(navigation, ['https://www.flipkart.com/search?q=samsung%20s26%20Ultra%20top%20model']);
+    assert.deepEqual(opened, ['https://www.amazon.in/s?k=samsung%20s26%20Ultra%20top%20model']);
+    assert.equal(io.plans, typo ? 0 : 1);
+    assert.equal(finishes[0].success, false);
+    assert.match(finishes[0].result, typo ? /verify the recipient.*No email was sent/ : /free quota/);
+    assert.match(finishes[0].result, /amazon\.in\/dp\/ABCDEFGHIJ.*INR 123/);
+    assert.match(finishes[0].result, /flipkart\.com\/phone\/p\/itmxyz.*INR 456/);
+  });
+}
+
+
+test('the agent keeps a successful backup for subsequent planning steps only in the current run', async () => {
+  const { app, callbacks, io, finishes } = await loadRunHarness();
+  const settings = { aiProvider: 'custom', aiModel: 'primary', customFallbackModel: 'backup' };
+  const statuses = [];
+  const models = [];
+  callbacks.onStatusUpdate = status => statuses.push(status);
+  io.chat = async function* (_, options) {
+    models.push(options.model);
+    if (models.length === 1) {
+      options.onProgress('Provider busy (HTTP 503)');
+      yield JSON.stringify({ action: 'wait', ms: 50 });
+      options.onModelResolved(options.fallbackModel);
+    } else {
+      yield JSON.stringify({ action: 'done', reason: 'Verified' });
+    }
+  };
+  await app.runAgentLoop('Check the displayed page', 'tab', settings, callbacks);
+  await app.runAgentLoop('Inspect the displayed page again', 'tab', settings, callbacks);
+  assert.deepEqual(models, ['primary', 'backup', 'primary']);
+  assert.ok(statuses.includes('Provider busy (HTTP 503)'));
+  assert.deepEqual(finishes.map(item => item.success), [true, true]);
+});
+
+
+test('price question searches before planning, keeps the recipient private and carries price context to Gmail', async () => {
+  const { io, callbacks, run, page, navigation, finishes, machine } = await loadRunHarness();
+  const goal = 'What is the current price of the top model of samsung s26 ultra can you send the price and details to this mail buyer@example.com';
+  const destination = 'https://mail.google.com/mail/u/0/#inbox?compose=new';
+  callbacks.getActiveTabId = () => 'tab';
+  page.url = 'https://www.google.com/?zx=123';
+  io.destinationText = 'Galaxy S26 Ultra test listing 1 TB INR 123,456';
+  const prompts = [];
+  const actions = [
+    { action: 'done', reason: 'Premature success' },
+    { action: 'navigate', url: destination },
+    { action: 'click', element_id: 'send' }
+  ];
+  io.chat = async function* (messages) {
+    prompts.push(messages[1].content);
+    yield JSON.stringify(actions[io.plans++] ?? { action: 'fail', reason: 'Unexpected action' });
+  };
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (cmd === 'read_tab_snapshot' && page.url === destination) {
+      page.text = 'Gmail draft';
+      page.draftRecipients = ['buyer@example.com'];
+      page.draftRevision = 'unchanged';
+      page.elements = [
+        { id: 'send', role: 'button', tag: 'button', text: 'Send', gmailSend: true },
+        { id: 'subject', tag: 'input', gmailField: 'subject', text: '', value: 'Prices' },
+        { id: 'body', tag: 'div', gmailField: 'body', text: '', value: 'INR 123,456' }
+      ].map(el => ({ ...el, enabled: true, visible: true }));
+    }
+    return invoke(cmd, args);
+  };
+  const approvals = [];
+  machine.requestUserConfirmation = async message => { approvals.push(message); return false; };
+  await run(goal);
+  assert.deepEqual(navigation, ['https://www.google.com/search?q=top%20model%20of%20samsung%20s26%20ultra%20current%20price', destination]);
+  assert.match(prompts[0], /1 TB INR 123,456/);
+  assert.match(prompts[1], /delivery is still pending/);
+  assert.match(prompts[2], /Previously observed pricing.*INR 123,456/);
+  assert.equal(approvals.length, 1);
+  assert.match(approvals[0], /Send this email/);
+  assert.equal(finishes[0].success, false);
+  assert.match(finishes[0].result, /cancelled/);
+});
+
+test('Google search shortcuts exclude recipient instructions and reject unrelated sites and controls', async () => {
+  const { app } = await loadRunHarness();
+  assert.equal(app.initialGoogleQuery('Search for USB-C adapters and email me at buyer@example.com'), 'USB-C adapters');
+  assert.equal(app.initialGoogleQuery('What is the price of this item?'), null);
+  assert.equal(app.initialGoogleQuery('Search for private notes buyer@example.com'), null);
+  const field = { tag: 'textarea', role: 'combobox', id: 'q', ariaLabel: 'Search', value: 'phone', visible: true, enabled: true };
+  const page = { elements: [field], url: 'https://www.google.com.example.org/' };
+  assert.equal(app.googleSubmission(page, { action: 'press', key: 'Enter' }), undefined);
+  page.url = 'https://www.google.co.in/';
+  assert.equal(app.googleSubmission(page, { action: 'press', key: 'Enter', element_id: 'missing' }), undefined);
+  assert.equal(app.googleSubmission(page, { action: 'type', element_id: 'q', text: 'phone' }), undefined);
+  assert.equal(app.googleSubmission(page, { action: 'press', key: 'Enter' }), 'phone');
+  assert.equal(app.googleSubmission(page, { action: 'press', key: 'Tab' }), undefined);
+  assert.equal(app.verifiedGoogleResults({ ...page, text: 'phone', title: 'Google' }, 'phone'), false);
+});
+
+for (const action of [
+  { action: 'type_and_submit', element_id: 'q', text: 'S26 + case' },
+  { action: 'press', key: 'Enter', element_id: 'q' },
+  { action: 'click', element_id: 'blue' }
+]) {
+  test('Google ' + action.action + ' reaches matching results without synthetic key events', async () => {
+    const { io, page, run, navigation, finishes } = await loadRunHarness();
+    page.url = 'https://www.google.com/?zx=123';
+    page.elements = [
+      { tag: 'textarea', role: 'combobox', id: 'q', text: '', ariaLabel: 'Search', value: 'S26 + case', visible: true, enabled: true },
+      { tag: 'button', role: 'button', id: 'blue', text: '', ariaLabel: 'Google Search', visible: true, enabled: true }
+    ];
+    io.chat = async function* () {
+      yield JSON.stringify(io.plans++ ? { action: 'done', reason: 'Found results' } : action);
+    };
+    await run('Use the search field for the phone case');
+    assert.deepEqual(navigation, ['https://www.google.com/search?q=S26%20%2B%20case']);
+    assert.equal(finishes[0].success, true, finishes[0].result);
+  });
+}
+
+test('a stale Google homepage with matching text cannot pass as a submitted search', async () => {
+  const { io, run, finishes, navigation, timeline } = await loadRunHarness();
+  io.redirect = 'https://www.google.com/?zx=456';
+  io.destinationText = 'phone price suggestions';
+  await run('Search for phone price');
+  assert.equal(navigation.length, 1);
+  assert.equal(io.plans, 0);
+  assert.equal(finishes[0].success, false);
+  assert.match(finishes[0].result, /did not display results/);
+  assert.equal([...timeline.values()][0].status, 'error');
+});
+
+
+test('price email checks the retailer when Google has no price and carries its link into Gmail', async () => {
+  const { io, callbacks, run, navigation, finishes } = await loadRunHarness();
+  callbacks.getActiveTabId = () => 'tab';
+  const gmail = 'https://mail.google.com/mail/u/0/';
+  const product = 'https://store.example.test/product';
+  const plans = [
+    { action: 'navigate', url: gmail },
+    { action: 'navigate', url: product },
+    { action: 'navigate', url: gmail },
+    { action: 'done', reason: 'Sent without confirmation' }
+  ];
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (cmd === 'navigate_tab_webview') {
+      io.destinationText = args.url === product ? 'Phone model 1TB ₹1,23,456' : 'No price listed';
+    }
+    return invoke(cmd, args);
+  };
+  const prompts = [];
+  io.chat = async function* (messages) {
+    prompts.push(messages[1].content);
+    yield JSON.stringify(plans[io.plans++]);
+  };
+  await run('What is the price of Phone model 1TB? Please send it to buyer@example.com');
+  assert.deepEqual(navigation.slice(1), [product, gmail]);
+  assert.match(prompts[1], /No price observed/);
+  assert.match(prompts[3], /store\.example\.test\/product.*₹1,23,456/);
+  assert.match(finishes[0].result, /Sending was not verified/);
+  assert.equal(finishes[0].success, false);
+});
+
+
+test('Gmail Compose handles a stale tab URL and inbox hydration without duplicate clicks', async () => {
+  for (const mode of ['cached root', 'live root', 'hash changes', 'delayed editor']) {
+    const { callbacks, page, io, run, finishes } = await loadRunHarness();
+    const base = 'https://mail.google.com/mail/u/1/';
+    const cached = mode === 'live root' ? base + '#inbox' : base;
+    callbacks.getActiveTabId = () => 'tab';
+    callbacks.getTabs = () => [{ id: 'tab', url: cached }];
+    page.url = ['live root', 'hash changes'].includes(mode) ? base : base + '#inbox';
+    page.elements = [{ id: 'e1', text: 'Compose', role: 'button', tag: 'div', visible: true, enabled: true }];
+    const invoke = io.invoke;
+    let clicks = 0, routes = 0;
+    const showEditor = () => {
+      page.url = base + '#inbox?compose=new';
+      page.elements = [{ id: 'e2', tag: 'div', text: '', gmailField: 'body', role: 'textbox', visible: true, enabled: true }];
+    };
+    io.invoke = async (cmd, args) => {
+      if (cmd === 'read_tab_snapshot' && io.reads.length === 1 && mode === 'hash changes') page.url = base + '#inbox';
+      if (args.js?.includes('var rawAction =')) {
+        clicks++;
+        if (mode !== 'delayed editor') showEditor();
+        io.listener({ payload: 'ARIA_AGENT_RESULT:{"action":"click","success":true}' });
+        return;
+      }
+      if (args.js?.includes("location.hash = 'inbox?compose=new'")) {
+        routes++;
+        showEditor();
+        return;
+      }
+      return invoke(cmd, args);
+    };
+    io.chat = async function* () {
+      yield JSON.stringify(io.plans++ === 0 ? { action: 'click', element_id: 'e1' } : { action: 'done', reason: 'Ready' });
+    };
+    await run('Show Gmail Compose');
+    assert.equal(finishes[0].success, true, mode + ': ' + finishes[0].result);
+    assert.equal(clicks, 1, mode);
+    assert.equal(routes, mode === 'delayed editor' ? 1 : 0);
+    assert.equal(io.plans, 2);
+    assert.equal(finishes[0].locked, false);
+  }
+});
+
+test('Gmail rechecks the tab, mailbox, draft and Compose control before dispatch', async () => {
+  for (const mode of ['switch tab', 'different account', 'draft opened', 'target changed', 'different folder']) {
+    const { callbacks, page, io, run, finishes } = await loadRunHarness();
+    const base = 'https://mail.google.com/mail/u/0/';
+    let active = 'tab';
+    callbacks.getActiveTabId = () => active;
+    callbacks.getTabs = () => [{ id: 'tab', url: base + '#inbox' }];
+    page.url = base + '#inbox';
+    page.elements = [{ id: 'e1', text: 'Compose', tag: 'div', role: 'button', enabled: true, visible: true }];
+    let clicks = 0;
+    const invoke = io.invoke;
+    io.invoke = async (cmd, args) => {
+      if (cmd === 'read_tab_snapshot' && io.reads.length === 1) {
+        if (mode === 'switch tab') active = 'different';
+        if (mode === 'different account') page.url = base.replace('/0/', '/1/') + '#inbox';
+        if (mode === 'draft opened') page.url += '?compose=private';
+        if (mode === 'target changed') page.elements[0].text = 'Delete';
+        if (mode === 'different folder') page.url = base + '#sent';
+      }
+      if (args.js?.includes('var rawAction =')) {
+        clicks++;
+        io.listener({ payload: 'ARIA_AGENT_RESULT:{"action":"click","success":true}' });
+        return;
+      }
+      return invoke(cmd, args);
+    };
+    io.chat = async function* () {
+      yield JSON.stringify(io.plans++ === 0 ? { action: 'click', element_id: 'e1' } : { action: 'fail', reason: 'Page changed' });
+    };
+    await run('Open the Gmail Compose dialog');
+    assert.equal(clicks, 0, mode);
+    assert.equal(finishes[0].success, false, mode);
+    assert.equal(finishes[0].locked, false);
+  }
+});
+
+
+test('Gmail Send checks the live draft after approval even when the tab still reports the inbox', async () => {
+  for (const mode of ['same', 'other draft', 'other recipient', 'other tab']) {
+    const { callbacks, machine, page, io, run, finishes } = await loadRunHarness();
+    const base = 'https://mail.google.com/mail/u/0/';
+    let active = 'tab';
+    callbacks.getActiveTabId = () => active;
+    callbacks.getTabs = () => [{ id: 'tab', url: base }];
+    page.url = base + '#inbox?compose=draft1';
+    page.draftRecipients = ['buyer@example.com'];
+    page.elements = [{ id: 'e1', text: 'Send', tag: 'button', role: 'button', enabled: true, visible: true }];
+    let clicks = 0;
+    machine.requestUserConfirmation = async () => {
+      if (mode === 'other draft') page.url = base + '#inbox?compose=draft2';
+      if (mode === 'other recipient') page.draftRecipients = ['other@example.com'];
+      if (mode === 'other tab') active = 'other';
+      return true;
+    };
+    const invoke = io.invoke;
+    io.invoke = async (cmd, args) => {
+      if (args.js?.includes('var rawAction =')) {
+        clicks++;
+        page.gmailSent = true;
+        io.listener({ payload: 'ARIA_AGENT_RESULT:{"action":"click","success":true}' });
+        return;
+      }
+      return invoke(cmd, args);
+    };
+    io.action = { action: 'click', element_id: 'e1' };
+    await run('Send the open email in Gmail');
+    assert.equal(clicks, mode === 'same' ? 1 : 0, mode);
+    assert.equal(finishes[0].success, mode === 'same', finishes[0].result);
+    assert.equal(finishes[0].locked, false);
+  }
+});
+
+
+const composeLink = 'https://mail.google.com/mail/u/0/?fs=1&tf=cm&to=test%40example.com&su=Example&body=Private%20body%0ASource%3A%20https%3A%2F%2Fexample.com';
+function composeFields() {
+  return ['subject', 'body'].map(field => ({
+    id: field, tag: field === 'body' ? 'div' : 'input', role: 'textbox', gmailField: field,
+    enabled: true, visible: true, value: field === 'subject' ? 'Example' : 'Private body', text: ''
+  }));
+}
+
+test('a premature done on a price email asks for Send approval once and rechecks the draft', async () => {
+  for (const mode of ['approved', 'decline', 'changed', 'already sent', 'autosaved']) {
+    const { app, callbacks, machine, page, io, run, finishes } = await loadRunHarness();
+    const destination = 'https://mail.google.com/mail/u/0/#inbox?compose=new';
+    callbacks.getActiveTabId = () => 'tab';
+    page.url = 'https://www.google.com/';
+    io.destinationText = 'RTX Pro 6000 test listing INR 123,456';
+    io.chat = async function* () {
+      yield JSON.stringify(io.plans++ === 0 ? { action: 'navigate', url: destination } :
+        { action: 'done', reason: 'Email prepared' });
+    };
+    const invoke = io.invoke;
+    const clicks = [];
+    io.invoke = async (cmd, args) => {
+      if (cmd === 'read_tab_snapshot' && page.url === destination && !page.draftRevision) {
+        page.text = 'Gmail';
+        page.draftRevision = 'initial';
+        page.draftRecipients = ['buyer@example.com'];
+        page.elements = [...composeFields(), {
+          id: 'send', role: 'button', tag: 'div', ariaLabel: 'Send \u202a(Ctrl-Enter)\u202c',
+          gmailSend: true, text: 'Send', enabled: true, visible: true
+        }];
+      }
+      if (args.js?.includes('var rawAction =')) {
+        clicks.push(JSON.parse(args.js.match(/var rawAction = (.*);/)[1]).element_id);
+        page.gmailSent = true;
+        io.listener({ payload: 'ARIA_AGENT_RESULT:{"action":"click","success":true}' });
+        return;
+      }
+      return invoke(cmd, args);
+    };
+    const pending = run('What is the current price of the top model RTX Pro 6000 can you send the price and details to this mail buyer@example.com');
+    for (let i = 0; i < 200 && !machine.getPendingConfirmation() && !finishes.length; i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    const message = app.useAgentExecutionStore.getState().confirmationMessage;
+    assert.match(message ?? '', /buyer@example\.com.*Send this email now/, finishes[0]?.result ?? mode);
+    assert.deepEqual(clicks, []);
+    if (mode === 'changed') page.draftRevision = 'modified';
+    if (mode === 'already sent') page.gmailSent = true;
+    if (mode === 'autosaved') page.url = destination.replace('=new', '=saved123');
+    machine.respondToConfirmation(mode !== 'decline');
+    await pending;
+    const sent = mode === 'approved' || mode === 'autosaved';
+    assert.deepEqual(clicks, sent ? ['send'] : [], mode + ' ' + finishes[0]?.result);
+    assert.equal(finishes[0].success, sent, finishes[0].result);
+    assert.equal(finishes[0].locked, false);
+    assert.equal(io.plans, 2);
+  }
+});
+
+test('draft-only and status questions never turn a done response into Send approval', async () => {
+  for (const goal of ['Compose an email to buyer@example.com. Do not send.', 'Did I send an email to buyer@example.com?']) {
+    const { callbacks, machine, page, io, run, finishes } = await loadRunHarness();
+    callbacks.getActiveTabId = () => 'tab';
+    Object.assign(page, {
+      url: 'https://mail.google.com/mail/u/0/#inbox?compose=new', draftRevision: 'unchanged',
+      draftRecipients: ['buyer@example.com'],
+      elements: [...composeFields(), { id: 'send', role: 'button', tag: 'div', gmailSend: true, text: 'Send', enabled: true, visible: true }]
+    });
+    let approvals = 0;
+    machine.requestUserConfirmation = async () => { approvals++; return false; };
+    await run(goal);
+    assert.equal(approvals, 0);
+    assert.equal(io.plans, 1);
+    assert.equal(finishes[0].locked, false);
+  }
+});
+
+test('Gmail snapshot scopes Send to the visible editor and detects edits beyond the preview', async () => {
+  const { app } = await loadRunHarness();
+  const control = (label, tagName = 'BUTTON') => {
+    const attrs = { 'aria-label': label };
+    return { tagName, getAttribute: key => attrs[key], setAttribute: (key, value) => { attrs[key] = value; } };
+  };
+  const subject = { ...control('Subject', 'INPUT'), name: 'subjectbox', value: 'Product' };
+  const body = { ...control('Message Body', 'DIV'), isContentEditable: true, innerText: 'a'.repeat(250) };
+  const send = control('Send \u202a(Ctrl-Enter)\u202c', 'DIV');
+  send.setAttribute('role', 'button');
+  const options = control('Send options');
+  const recipient = control('Contact', 'SPAN');
+  recipient.setAttribute('email', 'Buyer@example.com');
+  const dialog = {
+    contains: el => [body, subject, send, options].includes(el),
+    querySelectorAll: selector => selector.startsWith('[email]') ? [recipient] : [options, send]
+  };
+  body.closest = selector => selector.includes('dialog') ? dialog : null;
+  const minimized = { ...body, getClientRects: () => [] };
+  const nodes = [control('Send'), ...Array.from({ length: 50 }, () => control('Inbox')), minimized, subject, body, options, send];
+  const doc = { querySelectorAll: selector => selector.includes('[role="alert"]') ? [] : nodes, title: 'Inbox', body: { innerText: 'Inbox' } };
+  const location = { hostname: 'mail.google.com', href: 'https://mail.google.com/mail/u/0/#inbox?compose=new' };
+  const read = new Function('window', 'document', 'location', 'return ' + app.gmailObservationScript).bind(null, {}, doc, location);
+  const snapshot = read();
+  const button = page => app.draftSendButton(page, 'buyer@example.com');
+  assert.ok(button(snapshot));
+  assert.equal(button(snapshot).id, send.getAttribute('aria-agent-id'));
+  assert.ok(button({ ...snapshot, draftRecipients: ['Buyer <buyer@example.com>', 'buyer@example.com'] }));
+  assert.equal(button({ ...snapshot, draftRecipients: ['other@example.com, Buyer <buyer@example.com>'] }), undefined);
+  assert.equal(snapshot.elements.length, 32);
+  assert.equal(app.sameGmailDraft(snapshot, read()), true);
+  body.innerText += ' different';
+  const changed = read();
+  assert.equal(changed.elements.find(el => el.gmailField === 'body').value.length, 100);
+  assert.equal(app.sameGmailDraft(snapshot, changed), false);
+  assert.equal(button({ ...snapshot, draftRecipients: ['buyer@example.com', 'other@example.com'] }), undefined);
+  assert.equal(button({ ...snapshot, elements: [...snapshot.elements, button(snapshot)] }), undefined);
+  assert.equal(button({ ...snapshot, elements: snapshot.elements.filter(el => el.id !== send.getAttribute('aria-agent-id')) }), undefined);
+  send.disabled = true;
+  assert.equal(button(read()), undefined);
+});
+
+test('full-page Compose needs live editable controls, not a loaded URL, a title or a blank document', async () => {
+  const { app } = await loadRunHarness();
+  assert.equal(app.standaloneCompose(composeLink), true);
+  assert.equal(app.standaloneCompose('https://mail.google.com/mail/u/0/?view=cm'), true);
+  assert.equal(app.standaloneCompose('https://mail.google.com.example.org/mail/?tf=cm'), false);
+  assert.equal(app.standaloneCompose('https://mail.google.com/mail/u/0/#inbox?compose=new'), false);
+  let time = 0, count = 0;
+  const read = async () => {
+    count++;
+    return { url: count === 1 ? 'about:blank' : composeLink, title: 'Compose Mail',
+      fallback: count === 2, text: '', elements: count < 6 ? [] : composeFields().slice(0, count === 6 ? 1 : 2) };
+  };
+  const page = await app.waitForComposeEditor(composeLink, read, async ms => { time += ms; }, () => true, () => time);
+  assert.equal(count, 7);
+  assert.ok(time > 3000);
+  assert.equal(app.hasGmailEditor(page), true);
+  for (const mode of ['timeout', 'switch', 'account', 'redirect']) {
+    time = 0;
+    const url = mode === 'account' ? composeLink.replace('/u/0/', '/u/1/') :
+      mode === 'redirect' ? 'https://accounts.google.com/' : composeLink;
+    await assert.rejects(app.waitForComposeEditor(composeLink, async () => ({ url, elements: [] }),
+      async ms => { time += ms; }, () => mode !== 'switch' || !time, () => time), error => {
+      assert.doesNotMatch(error.message, /example.com|Private|tf=cm/);
+      return true;
+    });
+    assert.equal(time === 15000, mode === 'timeout');
+  }
+});
+
+test('direct compose link waits for the subject and body without a model request or a second load', async () => {
+  const { callbacks, io, run, page, navigation, finishes, timeline } = await loadRunHarness();
+  callbacks.getActiveTabId = () => 'tab';
+  const logs = [];
+  callbacks.onLog = line => logs.push(line);
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (cmd === 'read_tab_snapshot') {
+      page.text = '';
+      if (io.reads.length === 1) page.elements = composeFields();
+    }
+    return invoke(cmd, args);
+  };
+  await run('Open ' + composeLink);
+  assert.deepEqual(navigation, [composeLink]);
+  assert.equal(io.plans, 0);
+  assert.equal(io.reads.length, 2);
+  assert.equal(finishes[0].success, true, finishes[0].result);
+  assert.doesNotMatch(JSON.stringify([logs, [...timeline.values()], finishes[0].result]), /Private|tf=cm|example\.com/);
+});
+
+test('an agent opening a slow standalone Gmail draft waits locally and cannot open it twice', async () => {
+  const { callbacks, io, run, page, finishes, timeline } = await loadRunHarness();
+  let active = 'product';
+  const tabs = [];
+  callbacks.getActiveTabId = () => active;
+  callbacks.getTabs = () => [{ id: 'tab', url: 'https://initial.test/' }, ...tabs];
+  callbacks.addTab = async url => {
+    active = 'draft';
+    tabs.push({ id: active, url });
+    page.url = url;
+    page.text = '';
+    return active;
+  };
+  const invoke = io.invoke;
+  io.invoke = async (cmd, args) => {
+    if (cmd === 'read_tab_snapshot' && io.reads.length >= 2) page.elements = composeFields();
+    return invoke(cmd, args);
+  };
+  const prompts = [];
+  io.chat = async function* (messages) {
+    prompts.push(messages[1].content);
+    yield JSON.stringify(io.plans++ < 2 ? { action: 'navigate', url: composeLink, target: 'new_tab' }
+      : { action: 'done', reason: 'Draft opened' });
+  };
+  await run('Prepare an email draft. Do not send.');
+  assert.equal(tabs.length, 1);
+  assert.match(prompts[1], /Compose is already open/);
+  assert.match(prompts[2], /Use this editor/);
+  assert.doesNotMatch(JSON.stringify([...timeline.values()]), /Private|tf=cm/);
+  assert.equal(finishes[0].success, true, finishes[0].result);
 });

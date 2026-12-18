@@ -359,18 +359,8 @@ async fn create_tab_webview(
             return false;
         }
 
-        // Real navigation starts! Notify the frontend so the spinners start rotating.
-        let start_payload = serde_json::json!({
-            "type": "page_start_load",
-            "url": url.to_string()
-        });
-        let _ = app_handle_clone.emit(
-            "tab-metadata-update",
-            serde_json::json!({
-                "webview_label": webview_label_clone,
-                "payload": start_payload.to_string()
-            })
-        );
+        // Only the paired page-load events own the tab spinner. A navigation
+        // request can be cancelled or handled inside a single-page app.
         true
     })
     .on_page_load(move |webview, payload| {
@@ -471,6 +461,32 @@ async fn navigate_tab_webview(
         webview.navigate(parsed_url).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+// Return an observation directly, without navigating a loading document
+// to a series of intercepted bridge URLs.
+#[tauri::command]
+async fn read_tab_snapshot(
+    app_handle: tauri::AppHandle,
+    caller: tauri::Webview,
+    webview_label: String,
+    js: String,
+) -> Result<String, String> {
+    if caller.label() != "main" || !webview_label.starts_with("tab-") {
+        return Err("Only the browser shell can read a tab".into());
+    }
+    let tab = app_handle.get_webview(&webview_label).ok_or("Tab closed")?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let sender = Mutex::new(Some(tx));
+    tab.eval_with_callback(js, move |json| {
+        if let Some(tx) = sender.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = tx.send(json);
+        }
+    }).map_err(|e| e.to_string())?;
+    tokio::time::timeout(Duration::from_secs(3), rx)
+        .await
+        .map_err(|_| "Tab read timed out")?
+        .map_err(|_| "Tab read cancelled".to_string())
 }
 
 #[tauri::command]
@@ -601,6 +617,169 @@ fn set_tab_interaction_lock(
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+unsafe fn read_istream_bytes(
+    stream: &windows::Win32::System::Com::IStream,
+) -> Result<Vec<u8>, String> {
+    use windows::Win32::System::Com::{STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+
+    const MAX_PREVIEW_BYTES: u64 = 12_000_000;
+
+    let mut stat = STATSTG::default();
+    stream
+        .Stat(&mut stat, STATFLAG_NONAME)
+        .map_err(|e| format!("Failed to stat preview stream: {}", e))?;
+
+    let size = stat.cbSize;
+    if size == 0 {
+        return Err("Captured preview stream is empty".to_string());
+    }
+    if size > MAX_PREVIEW_BYTES {
+        return Err("Captured preview exceeds maximum allowed size".to_string());
+    }
+
+    let size_usize = usize::try_from(size)
+        .map_err(|_| "Captured preview size overflows platform usize".to_string())?;
+
+    stream
+        .Seek(0, STREAM_SEEK_SET, None)
+        .map_err(|e| format!("Failed to rewind preview stream: {}", e))?;
+
+    let mut bytes = vec![0u8; size_usize];
+    let mut total_read = 0usize;
+    while total_read < size_usize {
+        let remaining = size_usize - total_read;
+        let chunk_len = u32::try_from(remaining).unwrap_or(u32::MAX);
+        let mut bytes_read: u32 = 0;
+        let hr = stream.Read(
+            bytes.as_mut_ptr().add(total_read) as *mut core::ffi::c_void,
+            chunk_len,
+            Some(&mut bytes_read),
+        );
+        if hr.is_err() {
+            return Err(format!("Failed to read preview stream: {}", hr.message()));
+        }
+        if bytes_read == 0 {
+            break;
+        }
+        total_read += bytes_read as usize;
+    }
+
+    bytes.truncate(total_read);
+    if bytes.is_empty() {
+        return Err("Captured preview stream yielded no bytes".to_string());
+    }
+    Ok(bytes)
+}
+
+#[tauri::command]
+async fn capture_tab_preview(
+    app_handle: tauri::AppHandle,
+    caller: tauri::Webview,
+    webview_label: String,
+    expected_url: String,
+) -> Result<String, String> {
+    if caller.label() != "main" {
+        return Err("capture_tab_preview may only be called from the main webview".to_string());
+    }
+    if !webview_label.starts_with("tab-") {
+        return Err("capture_tab_preview only supports tab- child webviews".to_string());
+    }
+
+    let target_webview = app_handle
+        .get_webview(&webview_label)
+        .ok_or_else(|| format!("Tab webview '{}' not found", webview_label))?;
+
+    let check_url = || {
+        let url = target_webview.url().map_err(|e| e.to_string())?;
+        if !matches!(url.scheme(), "https" | "http") || url.as_str() != expected_url {
+            return Err("Tab changed during preview approval or capture".to_string());
+        }
+        Ok(())
+    };
+    check_url()?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use base64::Engine as _;
+        use webview2_com::CapturePreviewCompletedHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<Vec<u8>, String>>();
+        let tx_slot = Arc::new(Mutex::new(Some(tx)));
+
+        target_webview
+            .with_webview(move |platform_webview| {
+                let send_result = |res: Result<Vec<u8>, String>| {
+                    if let Ok(mut guard) = tx_slot.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(res);
+                        }
+                    }
+                };
+
+                let controller = platform_webview.controller();
+                let core_webview = match unsafe { controller.CoreWebView2() } {
+                    Ok(cw) => cw,
+                    Err(e) => {
+                        send_result(Err(format!("Failed to access CoreWebView2: {}", e)));
+                        return;
+                    }
+                };
+
+                let stream = match unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) } {
+                    Ok(s) => s,
+                    Err(e) => {
+                        send_result(Err(format!("Failed to create in-memory stream: {}", e)));
+                        return;
+                    }
+                };
+
+                let stream_for_cb = stream.clone();
+                let tx_slot_cb = tx_slot.clone();
+                let handler = CapturePreviewCompletedHandler::create(Box::new(move |error_code| {
+                    let result = match error_code {
+                        Ok(()) => unsafe { read_istream_bytes(&stream_for_cb) },
+                        Err(e) => Err(format!("CapturePreview failed: {}", e)),
+                    };
+                    if let Ok(mut guard) = tx_slot_cb.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(result);
+                        }
+                    }
+                    Ok(())
+                }));
+
+                if let Err(e) = unsafe {
+                    core_webview.CapturePreview(
+                        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                        &stream,
+                        &handler,
+                    )
+                } {
+                    send_result(Err(format!("Failed to start CapturePreview: {}", e)));
+                }
+            })
+            .map_err(|e| format!("Failed to dispatch preview capture to webview: {}", e))?;
+
+        let png_bytes = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .map_err(|_| "Timed out capturing tab preview".to_string())?
+            .map_err(|_| "Preview capture channel closed unexpectedly".to_string())??;
+
+        check_url()?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(&png_bytes))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target_webview;
+        Err("capture_tab_preview is only supported on Windows".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -646,6 +825,7 @@ pub fn run() {
             destroy_tab_webview,
             navigate_tab_webview,
             eval_tab_webview,
+            read_tab_snapshot,
             set_tab_interaction_lock,
             extract_page_text,
             send_page_content,
@@ -653,7 +833,8 @@ pub fn run() {
             get_credential,
             delete_credential,
             log_from_frontend,
-            reset_media_permissions
+            reset_media_permissions,
+            capture_tab_preview
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

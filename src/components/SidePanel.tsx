@@ -349,7 +349,11 @@ export const SidePanel: React.FC = () => {
         const stream = provider.chat([
           { role: 'system', content: systemInstruction },
           { role: 'user', content: userInstruction }
-        ], { model: settings.aiModel || '', apiKey: key || undefined });
+        ], {
+          model: settings.aiModel || '', apiKey: key || undefined,
+          fallbackModel: settings.customFallbackModel,
+          onProgress: status => setMessages(prev => prev.map(m => m.id === tempAssistantId ? { ...m, content: status } : m))
+        });
 
         for await (const chunk of stream) {
           streamText += chunk;
@@ -395,7 +399,11 @@ export const SidePanel: React.FC = () => {
           { role: 'system', content: `You are Aria Browser AI Assistant, an integrated AI assistant inside an AI-powered web browser. You assist the user with web browsing, research, page analysis, and answering questions directly and helpfully.\n\nCurrent Page Context:\n${pageText.slice(0, 3000)}` },
           ...messages.filter(m => m.messageType !== 'agent').map(m => ({ role: m.role, content: m.content })),
           { role: 'user', content: text }
-        ], { model: settings.aiModel || '', apiKey: key || undefined });
+        ], {
+          model: settings.aiModel || '', apiKey: key || undefined,
+          fallbackModel: settings.customFallbackModel,
+          onProgress: status => setMessages(prev => prev.map(m => m.id === tempAssistantId ? { ...m, content: status } : m))
+        });
 
         for await (const chunk of stream) {
           streamText += chunk;

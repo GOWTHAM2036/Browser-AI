@@ -1,3 +1,10 @@
+import { researchResultsScript } from './researchResults';
+
+export interface ResearchResult {
+  text: string;
+  url: string;
+}
+
 export interface ElementRect {
   x: number;
   y: number;
@@ -6,6 +13,8 @@ export interface ElementRect {
 }
 
 export interface AgentElement {
+  gmailSend?: boolean;
+  gmailField?: 'body' | 'subject' | 'recipient';
   id: string;
   tag: string;
   role: string;
@@ -23,13 +32,64 @@ export interface AgentElement {
 }
 
 export interface AgentObservation {
+  results?: ResearchResult[];
   fallback?: boolean;
+  recovery?: boolean;
+  gmailSent?: boolean;
+  gmailBusy?: boolean;
+  draftRecipients?: string[];
+  draftRevision?: string;
   scrollY?: number;
   url: string;
   title: string;
   text: string;
   elements: AgentElement[];
 }
+
+const gmailStatusScript = `
+    function gmailSent() {
+      if (location.hostname !== 'mail.google.com') return false;
+      return Array.from(document.querySelectorAll('[role="alert"],[role="status"]')).some(function(el) {
+        return el.getClientRects().length && /^message sent\\b/i.test((el.innerText || '').trim());
+      });
+    }
+
+    function gmailBusy() {
+      if (location.hostname !== 'mail.google.com') return false;
+      var nodes = document.querySelectorAll('.b8.UC .vh,[role="alert"],[role="status"]');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        try {
+          if (el.id && el.id.indexOf('aria-inpage-') === 0) continue;
+          if (el.closest && el.closest('#aria-inpage-overlay-root,[id^="aria-inpage-"],tr.zA,[role="row"],[role="gridcell"],[data-thread-id]')) continue;
+          if (el.getClientRects && !el.getClientRects().length) continue;
+          var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+          if (r && (!r.width || !r.height || r.bottom <= 0 || r.right <= 0 || r.top >= (window.innerHeight || 10000) || r.left >= (window.innerWidth || 10000))) continue;
+          var hidden = false;
+          var cur = el;
+          while (cur && cur.nodeType === 1) {
+            if ((cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') || (cur.hasAttribute && cur.hasAttribute('hidden'))) {
+              hidden = true;
+              break;
+            }
+            if (typeof window.getComputedStyle === 'function') {
+              var s = window.getComputedStyle(cur);
+              if (s && (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0')) {
+                hidden = true;
+                break;
+              }
+            }
+            cur = cur.parentElement;
+          }
+          if (hidden) continue;
+          var txt = (typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().replace(/\\s+/g, ' ');
+          if (/^(?:loading|still working)(?:\\s*(?:\\.\\.\\.|\\u2026))?(?:\\s+cancel)?$/i.test(txt)) return true;
+        } catch(e) {}
+      }
+      return false;
+    }
+
+`;
 
 const observationPrelude = `
   (function () {
@@ -42,6 +102,7 @@ const observationPrelude = `
       }, true);
     } catch(e) {}
 
+    ${gmailStatusScript}
     function sendIpc(payload) {
       try {
         try {
@@ -109,30 +170,195 @@ export const navigationObservationScript = `${observationPrelude}
 
 // Retry independently of the original snapshot. Keep the transfer small and
 // preserve existing action IDs so a delayed full read cannot retarget clicks.
-export const recoveryObservationScript = `${observationPrelude}
+const compactRead = `
+    function isRecoveryVisible(el) {
+      try {
+        if (el.getClientRects && !el.getClientRects().length) return false;
+        var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        if (r && (!r.width || !r.height)) return false;
+        if (typeof window.getComputedStyle === 'function') {
+          var s = window.getComputedStyle(el);
+          if (s && (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0')) return false;
+        }
+        if (el.closest && el.closest('[aria-hidden="true"]')) return false;
+      } catch(e) {}
+      return true;
+    }
+
+    function isRecoveryExcluded(el) {
+      try {
+        if (el.id && el.id.indexOf('aria-inpage-') === 0) return true;
+        if (el.closest && el.closest('#aria-inpage-overlay-root,[id^="aria-inpage-"]')) return true;
+        var tag = el.tagName ? el.tagName.toLowerCase() : '';
+        var t = (typeof el.type === 'string' ? el.type : (el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
+        if (tag === 'input' && t === 'password') return true;
+      } catch(e) {}
+      return false;
+    }
+
     var controls = [];
-    var nodes = document.querySelectorAll('input,button,a[href],select,textarea,[role="button"]');
-    for (var i = 0; i < nodes.length && controls.length < 32; i++) {
-      var el = nodes[i];
-      if (!el.getClientRects().length) continue;
-      var id = el.getAttribute('aria-agent-id');
+    var selector = 'input,textarea,select,button,a[href],[role="button"],[role="textbox"],[role="combobox"],[role="searchbox"],[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]';
+    var nodes = document.querySelectorAll(selector);
+    var gmail = location.hostname === 'mail.google.com';
+    var composeFields = new Map();
+    var dialogFields = [];
+    var dialogOthers = [];
+    var pageFields = [];
+    var pageOthers = [];
+    var viewportLinks = [];
+    var videos = [];
+    var yt = /^(www\\.|m\\.)?youtube\\.com$/.test(location.hostname);
+
+    for (var n = 0; n < nodes.length; n++) {
+      var cand = nodes[n];
+      if (isRecoveryExcluded(cand) || !isRecoveryVisible(cand)) continue;
+      var cTag = cand.tagName ? cand.tagName.toLowerCase() : '';
+      var cRole = (cand.getAttribute && cand.getAttribute('role')) || '';
+      var isField = cTag === 'input' || cTag === 'textarea' || cTag === 'select' ||
+        cRole === 'textbox' || cRole === 'combobox' || cRole === 'searchbox' ||
+        !!cand.isContentEditable ||
+        (cand.hasAttribute && cand.hasAttribute('contenteditable') && cand.getAttribute('contenteditable') !== 'false');
+      if (yt && cTag === 'a' && cand.href?.includes('/watch?v=') &&
+          (cand.innerText?.trim() || cand.getAttribute('aria-label'))) {
+        videos.push(cand);
+        continue;
+      }
+      if (gmail && isField) {
+        var label = cand.getAttribute('aria-label') || '';
+        var field = cand.name === 'subjectbox' ? 'subject' :
+          cand.isContentEditable && (cand.getAttribute('g_editable') === 'true' || /^message body$/i.test(label)) ? 'body' :
+          cand.name === 'to' || /^to recipients$/i.test(label) ? 'recipient' : null;
+        if (field) {
+          composeFields.set(cand, field);
+          continue;
+        }
+      }
+      var inDialog = false;
+      try { inDialog = !!(cand.closest && cand.closest('[role="dialog"],[aria-modal="true"],dialog')); } catch(eDlg) {}
+      if (inDialog) {
+        if (isField) dialogFields.push(cand);
+        else dialogOthers.push(cand);
+      } else {
+        if (isField) pageFields.push(cand);
+        else if (!gmail && window.scrollY > 0 && cand.getBoundingClientRect) {
+          var box = cand.getBoundingClientRect();
+          if (box.bottom > 0 && box.top < window.innerHeight) viewportLinks.push(cand);
+          else pageOthers.push(cand);
+        } else pageOthers.push(cand);
+      }
+    }
+
+    // A minimized second window and dozens of inbox buttons may coexist
+    // with the visible draft. Only bind Send to the one visible editor.
+    var draftRecipients = [];
+    var sendButtons = [];
+    var draftRevision;
+    if (gmail) {
+      var fields = Array.from(composeFields.keys());
+      var bodies = fields.filter(function(el) { return composeFields.get(el) === 'body'; });
+      var subjects = fields.filter(function(el) { return composeFields.get(el) === 'subject'; });
+      var dialog = bodies.length === 1 && bodies[0].closest?.('[role="dialog"]');
+      if (!dialog && bodies.length === 1 && /[?&](?:tf|view)=cm(?:&|$)/.test(location.search || '')) {
+        dialog = document;
+      }
+      if (dialog && dialog.querySelectorAll && subjects.length === 1 && dialog.contains?.(subjects[0])) {
+        for (var chip of dialog.querySelectorAll('[email], [data-hovercard-id], [data-email], input[name="to"], input[name="cc"], input[name="bcc"], input[aria-label="To recipients"]')) {
+          if (bodies[0].contains?.(chip)) continue;
+          var address = chip.getAttribute('email') || chip.getAttribute('data-hovercard-id') || chip.getAttribute('data-email') || chip.value;
+          if (address && address.includes('@')) draftRecipients.push(address.trim().toLowerCase());
+        }
+        draftRecipients = Array.from(new Set(draftRecipients)).sort();
+        for (var button of dialog.querySelectorAll('button,[role="button"]')) {
+          if (bodies[0].contains?.(button) || isRecoveryExcluded(button) || !isRecoveryVisible(button)) continue;
+          var title = button.getAttribute('aria-label') || button.innerText || button.textContent || '';
+          if (/^send\\b/i.test(title.trim())) sendButtons.push(button);
+        }
+        // Detect changes beyond the compact preview without copying the
+        // entire draft to the planner. Revision tokens stay in this document.
+        var body = bodies[0];
+        var content = JSON.stringify([subjects[0].value, body.innerText || body.textContent]);
+        var revisions = window.__ariaDraftRevisions || (window.__ariaDraftRevisions = new WeakMap());
+        var prior = revisions.get(body);
+        if (!prior || prior.content !== content) {
+          prior = { content: content, id: Math.random().toString(36).slice(2) };
+          revisions.set(body, prior);
+        }
+        draftRevision = prior.id;
+      }
+    }
+    var ordered = Array.from(new Set(Array.from(composeFields.keys()).concat(sendButtons, dialogFields, dialogOthers, pageFields, videos, viewportLinks, pageOthers)));
+    for (var i = 0; i < ordered.length && controls.length < 32; i++) {
+      var el = ordered[i];
+      var id = el.getAttribute && el.getAttribute('aria-agent-id');
       if (!id) {
-        id = 'recovery-' + i;
-        el.setAttribute('aria-agent-id', id);
+        window.__ariaRecoveryId = (window.__ariaRecoveryId || 0) + 1;
+        id = 'recovery-' + window.__ariaRecoveryId;
+        if (el.setAttribute) el.setAttribute('aria-agent-id', id);
       }
       var tag = el.tagName.toLowerCase();
+      var roleAttr = el.getAttribute ? el.getAttribute('role') : null;
+      var role = videos.includes(el) ? 'video_link' : roleAttr || (el.isContentEditable ? 'textbox' : tag);
+      var inputType = typeof el.type === 'string' ? el.type.toLowerCase() : '';
+      var ariaLabel = (el.getAttribute && el.getAttribute('aria-label')) || undefined;
+      if (ariaLabel) ariaLabel = ariaLabel.trim().replace(/\\s+/g, ' ').slice(0, 90);
+      var placeholder = (el.getAttribute && el.getAttribute('placeholder')) || el.placeholder || undefined;
+      if (placeholder) placeholder = String(placeholder).trim().replace(/\\s+/g, ' ').slice(0, 90);
+      var text = (el.innerText || el.textContent || ariaLabel || placeholder || '').trim().replace(/\\s+/g, ' ').slice(0, 90);
+      var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      var rect = (r && r.width > 0 && r.height > 0) ? {
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height)
+      } : undefined;
       controls.push({
-        id: id, tag: tag, role: el.getAttribute('role') || tag,
-        text: (el.innerText || el.getAttribute('aria-label') || el.placeholder || '').trim().slice(0, 90),
+        gmailSend: sendButtons.includes(el) || undefined,
+        gmailField: composeFields.get(el),
+        id: id,
+        tag: tag,
+        role: role,
+        type: inputType || undefined,
+        text: text,
+        placeholder: placeholder,
+        ariaLabel: ariaLabel,
+        name: ariaLabel || placeholder || (composeFields.get(el) === 'body' ? 'Message Body' : el.name) || undefined,
+        value: typeof el.value === 'string' ? el.value.slice(0, 100) :
+          el.isContentEditable ? (el.innerText || el.textContent || '').trim().slice(0, 100) : undefined,
         href: typeof el.href === 'string' && el.href.length <= 500 ? el.href : undefined,
-        visible: true, enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true'
+        visible: true,
+        enabled: !el.disabled && (!el.getAttribute || el.getAttribute('aria-disabled') !== 'true'),
+        rect: rect
       });
     }
-    sendIpc('ARIA_AGENT_OBSERVATION:' + JSON.stringify({
+    var snapshot = {
+      draftRecipients: draftRecipients,
+      draftRevision: draftRevision,
+      recovery: true, gmailSent: gmailSent(), gmailBusy: gmailBusy(),
       url: location.href, title: document.title,
       text: (document.body?.innerText || '').trim().slice(0, 3500),
       elements: controls, scrollY: window.scrollY
-    }));
+    };
+`;
+
+// WebView2 returns the object directly. Reading a loading inbox must not
+// change location.href or register additional unload handlers.
+export const gmailObservationScript = `(function () {
+  ${gmailStatusScript}
+  ${compactRead}
+  return snapshot;
+})();`;
+
+export const researchObservationScript = `(function () {
+  ${gmailStatusScript}
+  ${researchResultsScript}
+  ${compactRead}
+  try { snapshot.results = readResearchResults(); } catch { snapshot.results = []; }
+  return snapshot;
+})();`;
+
+export const recoveryObservationScript = `${observationPrelude}
+    ${compactRead}
+    sendIpc('ARIA_AGENT_OBSERVATION:' + JSON.stringify(snapshot));
   })();
 `;
 
@@ -199,7 +425,7 @@ export const observationScript = `${observationPrelude}
           } catch(eYt) {}
         }
 
-        var selector = 'button,a,input,textarea,select,option,label,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="checkbox"],[role="radio"],[role="option"],[role="menuitem"],[contenteditable="true"]';
+        var selector = 'button,a,input,textarea,select,option,label,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="checkbox"],[role="radio"],[role="option"],[role="menuitem"],[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]';
         var assignedMap = new Set();
 
         // 1. Insert prioritized video links first (if on YouTube)
@@ -226,9 +452,11 @@ export const observationScript = `${observationPrelude}
           });
         }
 
-        // 2. Insert other interactive elements across all documents / iframes
+        // 2. Insert other interactive elements across all documents / iframes, prioritizing dialog fields
+        var dialogFields = [];
+        var dialogOthers = [];
+        var pageNodes = [];
         for (var d = 0; d < allDocs.length; d++) {
-          if (elements.length >= 200) break;
           var curDocInfo = allDocs[d];
           var domNodes = [];
           try {
@@ -236,11 +464,33 @@ export const observationScript = `${observationPrelude}
           } catch(eNodes) {
             continue;
           }
+          for (var n = 0; n < domNodes.length; n++) {
+            var nodeEl = domNodes[n];
+            if (assignedMap.has(nodeEl)) continue;
+            var inDlg = false;
+            try { inDlg = !!(nodeEl.closest && nodeEl.closest('[role="dialog"],[aria-modal="true"],dialog')); } catch(eDlg) {}
+            if (inDlg) {
+              var nTag = nodeEl.tagName ? nodeEl.tagName.toLowerCase() : '';
+              var nRole = (nodeEl.getAttribute && nodeEl.getAttribute('role')) || '';
+              var isDlgField = nTag === 'input' || nTag === 'textarea' || nTag === 'select' ||
+                nRole === 'textbox' || nRole === 'combobox' || nRole === 'searchbox' || !!nodeEl.isContentEditable;
+              if (isDlgField) {
+                dialogFields.push({ docInfo: curDocInfo, el: nodeEl });
+              } else {
+                dialogOthers.push({ docInfo: curDocInfo, el: nodeEl });
+              }
+            } else {
+              pageNodes.push({ docInfo: curDocInfo, el: nodeEl });
+            }
+          }
+        }
 
-          for (var i = 0; i < domNodes.length; i++) {
-            if (elements.length >= 200) break;
-            var el = domNodes[i];
-            if (assignedMap.has(el)) continue;
+        var prioritizedNodes = dialogFields.concat(dialogOthers, pageNodes);
+        for (var i = 0; i < prioritizedNodes.length; i++) {
+          if (elements.length >= 200) break;
+          var curDocInfo = prioritizedNodes[i].docInfo;
+          var el = prioritizedNodes[i].el;
+          if (assignedMap.has(el)) continue;
 
             var rect = el.getBoundingClientRect();
             var win = curDocInfo.doc.defaultView || window;
@@ -282,7 +532,7 @@ export const observationScript = `${observationPrelude}
             var rawName = labelText || ariaLabel || el.getAttribute('name') || el.title || el.placeholder || el.innerText || el.textContent || '';
             var nameText = String(rawName).trim().replace(/\\s+/g, ' ').slice(0, 120);
             var textContent = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
-            var val = typeof el.value === 'string' ? el.value : (el.isContentEditable ? el.textContent || '' : undefined);
+            var val = inputType === 'password' ? undefined : typeof el.value === 'string' ? el.value : (el.isContentEditable ? el.textContent || '' : undefined);
             var href = typeof el.href === 'string' ? el.href : el.getAttribute('href') || undefined;
             if (href && href.startsWith('/')) href = location.origin + href;
 
@@ -341,7 +591,6 @@ export const observationScript = `${observationPrelude}
                 height: Math.round(rect.height)
               }
             });
-          }
         }
 
         var pageBodyText = '';
@@ -359,6 +608,8 @@ export const observationScript = `${observationPrelude}
           url: location.href,
           scrollY: window.scrollY,
           title: document.title || 'Untitled',
+          gmailSent: gmailSent(),
+          gmailBusy: gmailBusy(),
           text: pageBodyText.slice(0, 4000),
           elements: elements
         };

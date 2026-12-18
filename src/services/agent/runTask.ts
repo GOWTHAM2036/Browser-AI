@@ -44,37 +44,45 @@ export async function runTask(
   }
 }
 
-// Stop should also interrupt pacing delays and providers that are slow to honor abort.
-export function delay(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    signal?.throwIfAborted();
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
+export { delay } from '../delay';
 
-export async function readModelResponse(stream: AsyncIterable<string>, signal?: AbortSignal): Promise<string> {
-  signal?.throwIfAborted();
+// Use a separate request signal so a provider timeout is a failed step,
+// while the user's Stop command still cancels the entire run immediately.
+export async function requestModelResponse(
+  start: (signal: AbortSignal) => AsyncIterable<string> | Promise<AsyncIterable<string>>,
+  parent?: AbortSignal,
+  limits = { firstMs: 45000, idleMs: 20000, totalMs: 90000 }
+): Promise<string> {
+  parent?.throwIfAborted();
+  const request = new AbortController();
+  const { signal } = request;
+  const stop = () => request.abort(parent?.reason);
+  parent?.addEventListener('abort', stop, { once: true });
+  const timeout = (reason: string) => request.abort(new Error(reason + ' Check the provider or choose a faster model.'));
+  const total = setTimeout(() => timeout('Model request exceeded its time limit.'), limits.totalMs);
+  let idle = setTimeout(() => timeout('Timed out waiting for the model to respond.'), limits.firstMs);
   const collect = async () => {
+    const stream = await start(signal);
+    signal.throwIfAborted();
     let response = '';
     for await (const chunk of stream) {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
+      if (!chunk) continue;
+      clearTimeout(idle);
+      idle = setTimeout(() => timeout('The model stopped responding mid-answer.'), limits.idleMs);
       response += chunk;
     }
     return response;
   };
-  if (!signal) return collect();
-
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    collect().then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-  });
+  try {
+    // Providers may ignore AbortSignal or block inside an async iterator.
+    const cancelled = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    return await Promise.race([collect(), cancelled]);
+  } finally {
+    clearTimeout(total);
+    clearTimeout(idle);
+    parent?.removeEventListener('abort', stop);
+  }
 }

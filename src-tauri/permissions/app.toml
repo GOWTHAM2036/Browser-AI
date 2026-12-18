@@ -7,11 +7,13 @@ commands.allow = [
     "destroy_tab_webview",
     "navigate_tab_webview",
     "eval_tab_webview",
+    "read_tab_snapshot",
     "extract_page_text",
     "send_page_content",
     "save_credential",
     "get_credential",
     "delete_credential",
     "log_from_frontend",
-    "reset_media_permissions"
+    "reset_media_permissions",
+    "capture_tab_preview"
 ]
